@@ -1,12 +1,20 @@
 import { lstat, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { assertUniquePaths, newStaging, publishDirectory } from "./files.mjs";
+import { basename, dirname, join, parse, resolve } from "node:path";
+import {
+  assertUniquePaths,
+  newStaging,
+  publishDirectory,
+  safeRelativePath,
+} from "./files.mjs";
 import { DEFAULT_MAX_BYTES, extractXp3To, readXp3 } from "./archive/xp3.mjs";
 import { inspectPath } from "./inspect.mjs";
 
 export async function unpackXp3(archivePath, outputPath, options = {}) {
   const archive = await readXp3(archivePath);
-  const { output, staging } = await newStaging(outputPath);
+  const { dir, name } = parse(archive.path);
+  const { output, staging } = await newStaging(
+    outputPath ?? join(dir, `${name} extracted`),
+  );
   try {
     const result = await extractXp3To(archive, staging, options);
     await publishDirectory(staging, output);
@@ -34,11 +42,15 @@ export async function unpackPath(input, outputPath, options = {}) {
   if (bytes > (options.maxBytes ?? DEFAULT_MAX_BYTES))
     throw new Error("Expanded archives exceed the extraction limit.");
   const targets = report.archives.map((archive) => ({
-    path: archive.source.slice(0, -4),
+    path: safeRelativePath(archive.source.slice(0, -4)),
     archive,
   }));
   assertUniquePaths(targets);
-  const { output, staging } = await newStaging(outputPath, report.path);
+  const { output, staging } = await newStaging(
+    outputPath ??
+      join(dirname(report.path), `${basename(report.path)} extracted`),
+    report.path,
+  );
   let files = 0;
   let renamedFiles = 0;
   try {

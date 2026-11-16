@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   assertUniquePaths,
   listFiles,
@@ -17,7 +17,10 @@ export async function packXp3(sourceDir, outputPath, options = {}) {
   if (!files.length) throw new Error("The source folder has no files.");
   if (files.length > MAX_FILES)
     throw new Error("Too many files for one XP3 archive.");
-  const { output, staging } = await newStaging(outputPath, source);
+  const { output, staging } = await newStaging(
+    outputPath ?? join(dirname(source), `${basename(source)}.xp3`),
+    source,
+  );
   try {
     const temporary = join(staging, "archive.xp3");
     await writeXp3(files, temporary, options);

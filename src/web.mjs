@@ -1,22 +1,23 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import {
   lstat,
   mkdir,
   open,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   asciiLower,
   assertUniquePaths,
   copyAndHash,
   exists,
+  hashFile,
   listFiles,
   newStaging,
   pathKey,
@@ -29,6 +30,7 @@ import { resolveRuntime } from "./runtime/cache.mjs";
 import { detectGamePlugins } from "./inspect/plugins.mjs";
 import { classifyGame } from "./inspect/classify.mjs";
 import { selectArchives } from "./web/archives.mjs";
+import { isCombinedWebExport } from "./web/layout.mjs";
 import { particleSettingsSource } from "./web/particle.mjs";
 import {
   macroArgumentDeclarations,
@@ -165,6 +167,7 @@ export async function convertToWeb(
   sourceDir,
   outputPath,
   {
+    separate = true,
     runtimeDir,
     runtimeCacheDir,
     ruffleDir,
@@ -184,6 +187,8 @@ export async function convertToWeb(
     onPluginReport,
   } = {},
 ) {
+  if (typeof separate !== "boolean")
+    throw new Error("separate must be true or false.");
   if (!["auto", "path", "basename"].includes(archiveLookup))
     throw new Error("--archive-lookup must be auto, path or basename.");
   if (!["auto", "none", "kag3"].includes(compatibility))
@@ -209,6 +214,26 @@ export async function convertToWeb(
       "Extra runtime arguments must be single option tokens; save identity and launch paths are controlled by the exporter.",
     );
   const source = await requireDirectory(sourceDir);
+  const combinedPath = join(source, "web");
+  let destination =
+    outputPath ?? join(dirname(source), `${basename(source)} web`);
+  if (!separate) {
+    destination = combinedPath;
+    if (outputPath !== undefined) {
+      const output = resolve(outputPath);
+      const parent = await realpath(dirname(output)).catch((error) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (parent !== source || basename(output) !== "web")
+        throw new Error(
+          `With --separate false, --out must be ${combinedPath}.`,
+        );
+    }
+    const entries = await readdir(source);
+    if (entries.some((name) => name.toLowerCase() === "web"))
+      throw new Error(`Game folder already contains web/: ${combinedPath}`);
+  }
   const id =
     gameId ??
     createHash("sha256")
@@ -220,7 +245,12 @@ export async function convertToWeb(
       "--game-id must contain 1–64 ASCII letters, digits, hyphens or underscores.",
     );
   const saveStorage = `file://./persist/krkrtools/${id}`;
-  const allFiles = await listFiles(source);
+  const hasCombinedExport =
+    separate && (await isCombinedWebExport(combinedPath));
+  const allFiles = await listFiles(source, source, {
+    skipRootEntry: (name) =>
+      name.startsWith(".web.tmp-") || (hasCombinedExport && name === "web"),
+  });
   const archiveFiles = allFiles.filter((file) => /\.xp3$/iu.test(file.path));
   const selection = selectArchives(archiveFiles, requestedArchives);
   const parsed = [];
@@ -270,8 +300,8 @@ export async function convertToWeb(
     throw new Error("Expanded export exceeds the extraction limit.");
   assertUniquePaths(loose);
   const { output, staging } = await newStaging(
-    outputPath ?? join(dirname(source), `${basename(source)} web`),
-    source,
+    destination,
+    separate ? source : undefined,
   );
   try {
     onPlan?.(plan);
@@ -298,8 +328,11 @@ export async function convertToWeb(
       path,
       full,
       origin,
-      allowOverride,
-      allowIdentical = false,
+      {
+        allowOverride = false,
+        allowIdentical = false,
+        linkSource = false,
+      } = {},
     ) => {
       const physical = asciiLower(path);
       const key = pathKey(physical);
@@ -310,14 +343,8 @@ export async function convertToWeb(
         allowIdentical &&
         previous.path === physical
       ) {
-        const hash = createHash("sha256");
-        let bytes = 0;
-        for await (const chunk of createReadStream(full)) {
-          bytes += chunk.length;
-          hash.update(chunk);
-        }
-        if (bytes === previous.bytes && hash.digest("hex") === previous.sha256)
-          return;
+        const { bytes, sha256 } = await hashFile(full);
+        if (bytes === previous.bytes && sha256 === previous.sha256) return;
         throw new Error(
           `Conflicting base archive file: ${path} in ${previous.source} and ${origin}. Specify each --archive in load order to choose which archive overrides it.`,
         );
@@ -339,7 +366,7 @@ export async function convertToWeb(
       }
       const target = join(payload, physical);
       if (previous) await rm(target);
-      const hash = await copyAndHash(full, target);
+      const hash = await copyAndHash(full, target, { linkSource });
       manifestEntries.set(key, { path: physical, source: origin, ...hash });
     };
     for (let index = 0; index < parsed.length; index++) {
@@ -403,7 +430,7 @@ export async function convertToWeb(
               previous.path,
               join(extracted, physical),
               archive.source,
-              true,
+              { allowOverride: true },
             );
             patchOverrides.push({
               path: previous.path,
@@ -412,13 +439,10 @@ export async function convertToWeb(
             });
           }
         }
-        await install(
-          physical,
-          join(extracted, physical),
-          archive.source,
-          index > 0 && (explicitOrder || isPatch),
-          !explicitOrder && !isPatch,
-        );
+        await install(physical, join(extracted, physical), archive.source, {
+          allowOverride: index > 0 && (explicitOrder || isPatch),
+          allowIdentical: !explicitOrder && !isPatch,
+        });
       }
       await rm(extracted, { recursive: true });
     }
@@ -435,7 +459,7 @@ export async function convertToWeb(
         prefix ? file.path.slice(prefix.length) : file.path,
         file.full,
         `loose:${file.path}`,
-        false,
+        { linkSource: !separate },
       );
     }
     // Normalize standard encoded source before preflight and compatibility
@@ -462,7 +486,10 @@ export async function convertToWeb(
         adapter: `kirikiri-text-mode-${raw[2]}`,
         originalSha256: file.sha256,
       });
-      await install(file.path, decodedScript, file.source, true);
+      // Replacing the payload entry unlinks it before writing adapted bytes.
+      await install(file.path, decodedScript, file.source, {
+        allowOverride: true,
+      });
     }
     await rm(decodedScript, { force: true });
     plan.archiveFilters = archiveFilters;
@@ -571,25 +598,21 @@ export async function convertToWeb(
         "_krkrtools/kag3.tjs",
         fileURLToPath(new URL("./web/kag3.tjs", import.meta.url)),
         "krkrtools:compat-kag3",
-        false,
       );
       await install(
         "_krkrtools/particle.tjs",
         fileURLToPath(new URL("./web/particle.tjs", import.meta.url)),
         "krkrtools:compat-particle",
-        false,
       );
       await install(
         "_krkrtools/arrayex.tjs",
         fileURLToPath(new URL("./web/arrayex.tjs", import.meta.url)),
         "krkrtools:compat-arrayex",
-        false,
       );
       await install(
         "_krkrtools/gamepad.tjs",
         fileURLToPath(new URL("./web/gamepad.tjs", import.meta.url)),
         "krkrtools:compat-gamepad",
-        false,
       );
       for (const name of [
         "plugins",
@@ -603,7 +626,6 @@ export async function convertToWeb(
           `_krkrtools/${name}.tjs`,
           fileURLToPath(new URL(`./web/${name}.tjs`, import.meta.url)),
           `krkrtools:compat-${name}`,
-          false,
         );
       const catalog = join(staging, "plugin-catalog.tjs");
       await writeFile(catalog, pluginTableSource());
@@ -611,7 +633,6 @@ export async function convertToWeb(
         "_krkrtools/plugin-catalog.tjs",
         catalog,
         "krkrtools:plugin-catalog",
-        false,
       );
       await rm(catalog);
       const fontLoader = join(staging, "font-loader.tjs");
@@ -634,7 +655,9 @@ export async function convertToWeb(
           evidence:
             "useKrkrZ loads win32dialog.tjs, k2compat.tjs, k2compat_fontselect.tjs in order",
         });
-        await install(file.path, fontLoader, file.source, true);
+        await install(file.path, fontLoader, file.source, {
+          allowOverride: true,
+        });
       }
       await rm(fontLoader, { force: true });
       if (scriptAdaptations.length)
@@ -642,7 +665,6 @@ export async function convertToWeb(
           "_krkrtools/fontselect.tjs",
           fileURLToPath(new URL("./web/fontselect.tjs", import.meta.url)),
           "krkrtools:compat-fontselect",
-          false,
         );
       const macroFiles = [...manifestEntries.values()].filter((file) =>
         /\.ks$/iu.test(file.path),
@@ -680,7 +702,9 @@ export async function convertToWeb(
           evidence:
             "macro assigns mp fields and forwards arguments with *; declare missing fields as void at static calls",
         });
-        await install(file.path, macroCall, file.source, true);
+        await install(file.path, macroCall, file.source, {
+          allowOverride: true,
+        });
       }
       await rm(macroCall, { force: true });
       const particleSettings = join(staging, "particle-settings.tjs");
@@ -698,7 +722,6 @@ export async function convertToWeb(
           `${file.path}.krkrtools.tjs`,
           particleSettings,
           "krkrtools:particle-settings",
-          false,
         );
       }
       await rm(particleSettings, { force: true });
@@ -708,7 +731,7 @@ export async function convertToWeb(
         bootstrap,
         `global.krkrtoolsFlashAvailable = ${Boolean(flash)};\nglobal.krkrtoolsSaveStorage = ${JSON.stringify(saveStorage)};\nScripts.execStorage("_krkrtools/kag3.tjs");\nScripts.execStorage(${JSON.stringify(asciiLower(entry))});\n`,
       );
-      await install(launchEntry, bootstrap, "krkrtools:bootstrap", false);
+      await install(launchEntry, bootstrap, "krkrtools:bootstrap");
       await rm(bootstrap);
     }
     const files = [...manifestEntries.values()].sort((a, b) =>
@@ -877,6 +900,7 @@ export async function convertToWeb(
       title: basename(source),
       engine: "kirikiri",
       projectId: id,
+      layout: separate ? "separate" : "combined",
       runtime: {
         backend: "krkrz-web",
         buildHash: runtimeHash,
@@ -931,8 +955,10 @@ export async function convertToWeb(
     await writeFile(
       join(staging, "README.txt"),
       [
-        "Prepared by krkrtools. Serve this folder with krkrtools serve (COOP/COEP required).",
-        "Game resources load individually; native plugins and archive-qualified scripts need compatible adaptations.",
+        separate
+          ? "Prepared by krkrtools. Serve this folder with krkrtools serve (COOP/COEP required)."
+          : "Prepared by krkrtools. Serve the game folder with krkrtools serve (COOP/COEP required).",
+        "Game resources load individually. Native plugins and archive-qualified scripts need compatible adaptations.",
         "Saves use the supplied runtime's IDBFS implementation and belong to this browser origin and game ID.",
         compatibility === "kag3"
           ? "Game controls provide KAG menu commands, checkpoint-aware save/load and selectable MessageLayer text. Games with custom save screens should use those screens."

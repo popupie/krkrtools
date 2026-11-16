@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
 import { isInside, requireDirectory, safeRelativePath } from "./files.mjs";
+import { isCombinedWebExport } from "./web/layout.mjs";
 
 const MIME = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -49,8 +50,15 @@ export async function serveWebExport(
   { port = 4178, host = "127.0.0.1" } = {},
 ) {
   const root = await requireDirectory(rootDir);
-  if (!(await lstat(join(root, "index.html"))).isFile())
-    throw new Error("The export has no index.html.");
+  const combinedRoot = join(root, "web");
+  const combined = await isCombinedWebExport(combinedRoot);
+  const webRoot = combined ? combinedRoot : root;
+  const launchPath = combined ? "/web/" : "/";
+  const index = await lstat(join(webRoot, "index.html")).catch((error) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!index?.isFile()) throw new Error("The export has no index.html.");
   if (!Number.isInteger(port) || port < 0 || port > 65535)
     throw new Error(`Invalid port: ${port}`);
   const server = createServer(async (request, response) => {
@@ -67,13 +75,26 @@ export async function serveWebExport(
         return;
       }
       // Validate before URL normalization can erase parent path segments.
-      let requested = decodeURIComponent((request.url ?? "/").split("?")[0]);
+      const target = request.url ?? "/";
+      const queryStart = target.indexOf("?");
+      const pathname = queryStart < 0 ? target : target.slice(0, queryStart);
+      let requested = decodeURIComponent(pathname);
       if (!requested.startsWith("/")) throw new Error("Invalid URL path.");
-      requested = requested.slice(1);
+      if (combined) {
+        if (requested === "/" || requested === "/web") {
+          const query = queryStart < 0 ? "" : target.slice(queryStart);
+          response.writeHead(302, { Location: launchPath + query });
+          response.end();
+          return;
+        }
+        if (!requested.startsWith(launchPath))
+          throw new Error("Invalid export path.");
+        requested = requested.slice(launchPath.length);
+      } else requested = requested.slice(1);
       if (!requested || requested.endsWith("/")) requested += "index.html";
-      const path = join(root, safeRelativePath(requested));
+      const path = join(webRoot, safeRelativePath(requested));
       const actual = await realpath(path);
-      if (!isInside(root, actual))
+      if (!isInside(webRoot, actual))
         throw new Error("Path escapes the export folder.");
       const file = await lstat(actual);
       if (!file.isFile()) throw new Error("Not a file.");
@@ -123,5 +144,9 @@ export async function serveWebExport(
     server.once("error", reject);
     server.listen(port, host, resolve);
   });
-  return { server, root, url: `http://${host}:${server.address().port}/` };
+  return {
+    server,
+    root,
+    url: `http://${host}:${server.address().port}${launchPath}`,
+  };
 }

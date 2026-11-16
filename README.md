@@ -10,6 +10,7 @@ Use krkrtools only with games you own or have permission to work with.
 - `unpack` extracts original named assets from XP3 files or embedded EXEs.
 - `pack` creates a standard XP3 archive from a folder.
 - `list` lists the files in one archive without extracting it.
+- `plugins` lists known plugins and their web compatibility.
 - `web` creates a website with loose game assets and a browser runtime.
 - `serve` starts a local web server for testing or playing an export.
 
@@ -22,11 +23,14 @@ dependencies to install. Make the krkrtools command available on your computer:
 pnpm link -g
 ```
 
-Show command help:
+Show command help or the installed krkrtools version:
 
 ```sh
-krkrtools help
+krkrtools --help
+krkrtools --version
 ```
+
+The short forms are `-h` and `-v`.
 
 The [hello example](examples/hello/startup.tjs) is a small source project for
 trying the commands without game's assets.
@@ -46,22 +50,30 @@ the engine generation. Detection does not establish browser compatibility.
 
 ## Create a website
 
-For a game folder, or a project containing `startup.tjs`:
+For a game folder or a project containing `startup.tjs`:
 
 ```sh
 krkrtools web "/path/to/Game"
 ```
 
-The default output is a new sibling folder named `Game web`. To choose a different
-output folder, provide it after the game folder:
+The default, `--separate true`, creates a sibling folder named `Game web`. Use
+`--out` (`-o`) to choose a different output folder:
 
 ```sh
-krkrtools web "/path/to/Game" "/path/to/My website"
+krkrtools web "/path/to/Game" --out "/path/to/My website"
+```
+
+Use `--separate false` or `-s false` to keep the desktop game and website in the
+same folder:
+
+```sh
+krkrtools web "/path/to/Game" --separate=false
+krkrtools serve "/path/to/Game"
 ```
 
 Runtime selection follows this order:
 
-1. Use an existing `--runtime <built krkrz_web folder>` provided by the user.
+1. Use an existing build supplied with `--runtime` (`-r`).
 2. Otherwise check upstream and reuse the matching build if it is already cached.
 3. Download a new build when upstream changes, keeping previous builds cached.
 
@@ -79,7 +91,7 @@ For conflicting base archives, nested archives, gaps, or mixed patch naming
 conventions, select every required archive in load order, base first and patches last:
 
 ```sh
-krkrtools web "/path/to/Game" "/path/to/Game web" \
+krkrtools web "/path/to/Game" \
   --archive data.xp3 --archive patch.xp3
 ```
 
@@ -91,7 +103,8 @@ scripts and plugins working with the Z runtime.
 
 ```sh
 krkrtools serve "/path/to/Game web"
-krkrtools serve "/path/to/Game web" 8080
+krkrtools serve "/path/to/Game web" --port 8080
+krkrtools serve "/path/to/Game"
 ```
 
 Open the printed URL. The default port is 4178.
@@ -99,16 +112,19 @@ Open the printed URL. The default port is 4178.
 ## Unpack assets
 
 ```sh
-krkrtools unpack "/path/to/data.xp3" "/path/to/Game extracted"
-krkrtools unpack "/path/to/Game" "/path/to/Game archives"
+krkrtools unpack "/path/to/data.xp3"
+krkrtools unpack "/path/to/Game" --out "/path/to/Game archives"
 ```
 
-An EXE with a standard embedded XP3 is also accepted. A game folder extracts each
-archive into a separate subfolder.
-The output contains individual named assets:
+The default output is a sibling folder named `data extracted` for `data.xp3`,
+or `Game extracted` for a game folder. An EXE with a standard embedded XP3 is
+also accepted. For a game folder, each archive is extracted into its own
+subfolder.
+
+The output for `data.xp3` contains its original named assets:
 
 ```text
-Game extracted/
+data extracted/
   startup.tjs
   scenario/start.ks
   background/room.png
@@ -122,9 +138,11 @@ automatically decoded. Long filenames may need a reversible mapping recorded in
 ## Pack assets
 
 ```sh
-krkrtools pack "/path/to/data" "/path/to/new/data.xp3"
+krkrtools pack "/path/to/data"
+krkrtools pack "/path/to/data" --out "/path/to/new/data.xp3"
 ```
 
+The default output is a sibling file named `data.xp3`.
 Packing keeps filenames and subdirectories and compresses files when useful.
 Use `--no-compress` to store all files directly.
 

@@ -75,12 +75,13 @@ export async function requireDirectory(path) {
   return root;
 }
 
-export async function listFiles(root, current = root) {
+export async function listFiles(root, current = root, { skipRootEntry } = {}) {
   const result = [];
   const entries = (await readdir(current, { withFileTypes: true })).sort(
     (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   );
   for (const entry of entries) {
+    if (current === root && skipRootEntry?.(entry.name)) continue;
     const full = join(current, entry.name);
     if (entry.isSymbolicLink())
       throw new Error(`Symbolic links are not supported: ${full}`);
@@ -152,8 +153,43 @@ export async function publishFile(staging, output) {
   await rm(staging);
 }
 
-export async function copyAndHash(source, target) {
+export async function hashFile(path) {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk);
+    bytes += chunk.length;
+  }
+  return { bytes, sha256: hash.digest("hex") };
+}
+
+export async function copyAndHash(source, target, { linkSource = false } = {}) {
   await mkdir(dirname(target), { recursive: true });
+  if (linkSource) {
+    let linked = false;
+    try {
+      await link(source, target);
+      linked = true;
+    } catch (error) {
+      if (
+        ![
+          "EACCES",
+          "EMLINK",
+          "ENOSYS",
+          "ENOTSUP",
+          "EOPNOTSUPP",
+          "EPERM",
+          "EXDEV",
+        ].includes(error.code)
+      )
+        throw error;
+    }
+    if (linked) {
+      if (!(await lstat(target)).isFile())
+        throw new Error(`Not a regular file: ${source}`);
+      return hashFile(target);
+    }
+  }
   const hash = createHash("sha256");
   let size = 0;
   const meter = new Transform({
