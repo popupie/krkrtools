@@ -1,0 +1,78 @@
+function krkrtoolsNativeSaveMenus() {
+  // Games can replace the bookmark menus with their own save metadata and
+  // restoration hooks. Keep those games on their own save screens.
+  try { return kag.storeMenu.visible && kag.restoreMenu.visible
+    && kag.storeMenu.root === kag.menu && kag.restoreMenu.root === kag.menu; }
+  catch(e) { return false; }
+}
+
+function krkrtoolsMenuNode(item, path, depth) {
+  var rows = "";
+  for(var i = 0; i < item.children.count; i++) {
+    var child = item.children[i];
+    if(!child.visible || child.caption == "-") continue;
+    var key = path == "" ? string(i) : path + "." + i;
+    if(rows != "") rows += ",";
+    rows += '{"path":' + krkrtoolsQuote(key) + ',"caption":' + krkrtoolsQuote(child.caption)
+      + ',"enabled":' + (child.enabled ? "true" : "false") + ',"checked":' + (child.checked ? "true" : "false")
+      + ',"children":[' + krkrtoolsMenuNode(child, key, depth + 1) + ']}';
+  }
+  return rows;
+}
+
+function krkrtoolsMenus() { return '[' + krkrtoolsMenuNode(kag.menu, "", 0) + ']'; }
+
+function krkrtoolsMenuClick(path) {
+  if(!/^[0-9]+(\.[0-9]+)*$/.test(path)) throw new Exception("Invalid menu selection.");
+  var item = kag.menu;
+  var indices = path.split(/\./);
+  for(var i = 0; i < indices.count; i++) {
+    item = item.children[int(indices[i])];
+    if(!item.visible || !item.enabled) throw new Exception("This menu item is unavailable here.");
+  }
+  item.onClick();
+  return true;
+}
+
+function krkrtoolsSave(slot) {
+  if(!krkrtoolsNativeSaveMenus()) throw new Exception("Use the game's save screen.");
+  if(slot < 0 || slot >= kag.numBookMarks || !kag.canStore()) throw new Exception("Saving is unavailable here.");
+  if(!kag.storeBookMark(slot, false)) throw new Exception("The game could not write this save slot.");
+  return true;
+}
+
+function krkrtoolsLoad(slot) {
+  if(!krkrtoolsNativeSaveMenus()) throw new Exception("Use the game's load screen.");
+  if(slot < 0 || slot >= kag.numBookMarks || !kag.canRestore()) throw new Exception("Loading is unavailable here.");
+  if(!kag.restoreBookMark(slot, false)) throw new Exception("The selected save could not be loaded.");
+  return true;
+}
+
+// Run commands from the normal engine event loop. A bookmark restore can yield
+// through Asyncify; running it on the REPL's separate stack corrupts that stack.
+var krkrtoolsCommand = null;
+function krkrtoolsRunCommand() {
+  global.krkrtoolsCommandTimer.enabled = false;
+  var command = global.krkrtoolsCommand;
+  var ok = true, error = "";
+  try {
+    if(command.operation == "save") krkrtoolsSave(command.argument);
+    else if(command.operation == "load") krkrtoolsLoad(command.argument);
+    else if(command.operation == "menu") krkrtoolsMenuClick(command.argument);
+    else throw new Exception("Unknown game command.");
+  } catch(e) { ok = false; error = e.message; }
+  global.krkrtoolsCommand = null;
+  Debug.notice('@krkrtools-command:{"token":' + command.token + ',"ok":' + (ok ? "true" : "false")
+    + ',"error":' + krkrtoolsQuote(error) + '}');
+}
+var krkrtoolsCommandTimer = new Timer(krkrtoolsRunCommand, "");
+krkrtoolsCommandTimer.enabled = false;
+krkrtoolsCommandTimer.interval = 1;
+
+function krkrtoolsRequest(operation, argument, token) {
+  if(global.krkrtoolsCommand !== null) throw new Exception("A game command is already running.");
+  if(operation != "save" && operation != "load" && operation != "menu") throw new Exception("Unknown game command.");
+  global.krkrtoolsCommand = %["operation" => operation, "argument" => argument, "token" => token];
+  global.krkrtoolsCommandTimer.enabled = true;
+  return true;
+}

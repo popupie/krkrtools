@@ -1,28 +1,22 @@
+import { scriptSource } from "./script-source.mjs";
+
 // KAGParserEx keeps a private list of argument names for `*` and bookmarks.
 // Declare fields written by a macro at its static call sites, with a void
 // value until the game's script assigns them. This preserves native parsing
 // and saved-state handling without executing or rewriting TJS expressions.
 function source(raw, encoding) {
-  if (raw[0] === 0xff && raw[1] === 0xfe)
+  const { text, encode, utf16 } = scriptSource(raw);
+  if (utf16)
     return {
-      text: raw.subarray(2).toString("utf16le"),
-      encode: (s) =>
-        Buffer.concat([raw.subarray(0, 2), Buffer.from(s, "utf16le")]),
-      name: (s) => s,
-      multibyte: false,
-    };
-  if (raw[0] === 0xfe && raw[1] === 0xff)
-    return {
-      text: Buffer.from(raw.subarray(2)).swap16().toString("utf16le"),
-      encode: (s) =>
-        Buffer.concat([raw.subarray(0, 2), Buffer.from(s, "utf16le").swap16()]),
+      text,
+      encode,
       name: (s) => s,
       multibyte: false,
     };
   const decoder = new TextDecoder(encoding);
   return {
-    text: raw.toString("latin1"),
-    encode: (s) => Buffer.from(s, "latin1"),
+    text,
+    encode,
     name: (s) => decoder.decode(Buffer.from(s, "latin1")),
     multibyte: /^(?:shift[-_]?jis|sjis|cp932|windows-31j)$/iu.test(encoding),
   };

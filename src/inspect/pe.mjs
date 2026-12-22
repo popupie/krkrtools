@@ -2,10 +2,60 @@ import { open } from "node:fs/promises";
 
 const MAX_SCAN = 16 * 1024 ** 2;
 const MAX_RESOURCE = 1024 ** 2;
+const SECURITY_CHUNK = 1024 ** 2;
+const MAX_SECURITY_RECORD = 1024;
+const SECURITY_MARKER = Buffer.from("-- TVPSystemSecurityOptions ");
 const align = (offset) => Math.ceil(offset / 4) * 4;
 
+async function readSecurityOptions(sections, read) {
+  const records = [];
+  for (const section of sections) {
+    // Scan PE sections in bounded chunks, including read-only sections used
+    // by other compiler builds. The appended archive is outside these sections.
+    for (let offset = 0; offset < section.size; offset += SECURITY_CHUNK) {
+      const size = Math.min(SECURITY_CHUNK, section.size - offset);
+      const bytes = await read(
+        section.offset + offset,
+        Math.min(size + MAX_SECURITY_RECORD, section.size - offset),
+      );
+      for (
+        let start = bytes.indexOf(SECURITY_MARKER);
+        start >= 0 && start < size;
+        start = bytes.indexOf(SECURITY_MARKER, start + SECURITY_MARKER.length)
+      ) {
+        const optionsStart = start + SECURITY_MARKER.length;
+        const end = bytes.indexOf(" --", optionsStart);
+        if (end < 0 || end - start > MAX_SECURITY_RECORD) continue;
+        const options = bytes.toString("latin1", optionsStart, end);
+        if (!/^[a-zA-Z0-9_]+\(\d+\)(?::[a-zA-Z0-9_]+\(\d+\))*$/u.test(options))
+          continue;
+        const flags = [
+          ...options.matchAll(/(?:^|:)forcedataxp3\((\d+)\)(?=:|$)/gu),
+        ];
+        const flagOffset = options.indexOf("forcedataxp3");
+        records.push({
+          forcedataxp3:
+            flags.length === 1 && /^[01]$/u.test(flags[0][1])
+              ? Number(flags[0][1])
+              : null,
+          offset:
+            section.offset +
+            offset +
+            (flagOffset >= 0 ? optionsStart + flagOffset : start),
+        });
+      }
+    }
+  }
+  if (!records.length) return null;
+  const values = new Set(records.map((record) => record.forcedataxp3));
+  return {
+    forcedataxp3: values.size === 1 ? records[0].forcedataxp3 : null,
+    records,
+  };
+}
+
 // Read PE headers/resources as data. Never load or execute the supplied EXE.
-export async function inspectExecutable(path) {
+export async function inspectExecutable(path, { securityOnly = false } = {}) {
   const handle = await open(path, "r");
   try {
     const { size } = await handle.stat();
@@ -63,6 +113,8 @@ export async function inspectExecutable(path) {
         throw new Error("Truncated PE section.");
       sections.push(section);
     }
+    const securityOptions = await readSecurityOptions(sections, read);
+    if (securityOnly) return { securityOptions };
     function fileOffset(rva, length) {
       const section = sections.find(
         (item) => rva >= item.rva && rva - item.rva <= item.size - length,
@@ -158,7 +210,7 @@ export async function inspectExecutable(path) {
         .reduce((sum, item) => sum + item.size, 0) > scanned
     )
       warnings.push("Executable string scan stopped at 16 MiB.");
-    return { versions, strings, warnings };
+    return { versions, strings, warnings, securityOptions };
   } finally {
     await handle.close();
   }

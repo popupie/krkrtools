@@ -1,3 +1,5 @@
+import { scriptSource } from "./script-source.mjs";
+
 // Recognize the standard KAG recipe that restarts the same EXE with options.
 // The original script remains intact; the exporter supplies its options early.
 function tokens(text) {
@@ -25,12 +27,7 @@ const recipe = tokens(`function set_cmdline_opts(opts=%[]) {
 }`);
 
 export function startupRelaunchOptions(raw) {
-  const text =
-    raw[0] === 0xff && raw[1] === 0xfe
-      ? raw.subarray(2).toString("utf16le")
-      : raw[0] === 0xfe && raw[1] === 0xff
-        ? Buffer.from(raw.subarray(2)).swap16().toString("utf16le")
-        : raw.toString("latin1");
+  const { text } = scriptSource(raw);
   const code = tokens(text);
   const start = code.findIndex((_, i) =>
     recipe.every((token, j) => code[i + j] === token),

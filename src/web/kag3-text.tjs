@@ -1,0 +1,232 @@
+// KAG positions the bottom of a character at the bottom of its nominal
+// font-size cell. On the web, the bundled Japanese font can draw several
+// pixels below that cell. Measure the font's baseline offset and correct
+// the native line-layer drawing, including ruby and outline/shadow calls.
+function krkrtoolsGlyphOffset(line) {
+  var font = line.font;
+  if(font.angle != 0 || typeof font.getGlyphDrawRect == "undefined") return 0;
+  var size = int(font.height);
+  if(size <= 0) return 0;
+  var key = string(font.face) + "|" + size + "|" + font.bold + "|" + font.italic + "|" + Font.rasterizer;
+  if(typeof line.krkrtoolsGlyphOffsetKey != "undefined" && line.krkrtoolsGlyphOffsetKey == key)
+    return line.krkrtoolsGlyphOffset;
+
+  // Measure representative full-height Japanese characters so every glyph
+  // in a font shares the same baseline. Punctuation and kana must retain
+  // their position relative to kanji, and descenders have KAG's own padding.
+  var rect = font.getGlyphDrawRect("\x56fd\x65e5\x672c\x8a9e\x3042\x30a2\x304c\x30d1");
+  var offset = int(rect.bottom) - size;
+  line.krkrtoolsGlyphOffsetKey = key;
+  line.krkrtoolsGlyphOffset = offset > 0 ? offset : 0;
+  return line.krkrtoolsGlyphOffset;
+}
+
+// Called from the adapted MessageLayer script itself, so KAGLayer method
+// dispatch cannot bypass the correction by resolving the inherited method.
+function krkrtoolsDrawLineText(line,x,y,text,color,opa=255,aa=true,shadowlevel=0,shadowcolor=0,shadowwidth=0,shadowofsx=0,shadowofsy=0) {
+  var offset = 0;
+  try { offset = krkrtoolsGlyphOffset(line); } catch(e) {}
+  return line.drawText(x,y-offset,text,color,opa,aa,shadowlevel,shadowcolor,shadowwidth,shadowofsx,shadowofsy);
+}
+
+// KAG draws into a floating line layer, then composites the line onto the
+// message layer. Save its native advances and resolve the line's origin only
+// when it is composited (or when the browser requests a snapshot). This also
+// tracks automatic wrapping, [locate], changing fonts and center/right align.
+function krkrtoolsRecordCharacter(layer, ch) {
+  try {
+    if(layer.krkrtoolsLayoutFailed) return;
+    if(typeof global.krkrtoolsFixLine == "undefined") { layer.krkrtoolsLayoutFailed = true; return; }
+    var font = layer.lineLayer.font;
+    var advance = font.getTextWidth(ch) + layer.pitch;
+    var start = layer.lineLayerPos - advance;
+    var size = layer.fontSize;
+    if(size <= 0 || advance < 0) { layer.krkrtoolsLayoutFailed = true; return; }
+    if(typeof layer.krkrtoolsLine == "undefined") layer.krkrtoolsLine = [];
+    var line = layer.krkrtoolsLine;
+    var face = string(layer.fontFace);
+    var bold = font.bold, italic = font.italic, vertical = layer.vertical;
+    var color = typeof layer.chColor == "undefined" ? 16777215 : int(layer.chColor);
+    var previous = line.count ? line[line.count - 1] : null;
+    var text = string(ch), end = layer.lineLayerPos;
+    if(previous !== null && previous.end == start && previous.size == size && previous.face == face
+       && previous.bold == bold && previous.italic == italic && previous.vertical == vertical
+       && previous.pitch == layer.pitch && previous.color == color) {
+      start = previous.start;
+      text = previous.text + text;
+      line.count--;
+    }
+    // Replace the record instead of mutating it: fore/back message copies
+    // can safely share individual records while building independent lines.
+    line.add(%["start"=>start,"end"=>end,"size"=>size,"face"=>face,"text"=>text,
+      "bold"=>bold,"italic"=>italic,"vertical"=>vertical,"pitch"=>layer.pitch,"color"=>color]);
+  } catch(e) { layer.krkrtoolsLayoutFailed = true; }
+}
+
+function krkrtoolsCurrentLineJSON(layer) {
+  var result = [];
+  if(typeof layer.krkrtoolsLine == "undefined" || !layer.krkrtoolsLine.count) return result;
+  var left = layer.lineLayerOriginX + layer.getLineLayerLeftOffset();
+  var top = layer.lineLayerOriginY + layer.getLineLayerTopOffset();
+  for(var i = 0; i < layer.krkrtoolsLine.count; i++) {
+    var run = layer.krkrtoolsLine[i];
+    var x = left + (run.vertical ? layer.lineLayerBase - (run.size >> 1) : run.start);
+    var y = top + (run.vertical ? run.start : layer.lineLayerBase - run.size);
+    result.add('{"left":' + x + ',"top":' + y
+      + ',"width":' + (run.vertical ? run.size : run.end - run.start)
+      + ',"height":' + (run.vertical ? run.end - run.start : run.size)
+      + ',"fontSize":' + run.size + ',"fontFace":' + krkrtoolsQuote(run.face)
+      + ',"pitch":' + run.pitch + ',"chColor":' + run.color + ',"bold":' + (run.bold ? "true" : "false")
+      + ',"italic":' + (run.italic ? "true" : "false") + ',"vertical":' + (run.vertical ? "true" : "false")
+      + ',"text":' + krkrtoolsQuote(run.text) + '}');
+  }
+  return result;
+}
+
+function krkrtoolsCommitLine(layer) {
+  try {
+    if(layer.krkrtoolsLayoutFailed) return;
+    var runs = krkrtoolsCurrentLineJSON(layer);
+    if(typeof layer.krkrtoolsRuns == "undefined") layer.krkrtoolsRuns = [];
+    for(var i = 0; i < runs.count; i++) layer.krkrtoolsRuns.add(runs[i]);
+    layer.krkrtoolsLine = [];
+  } catch(e) { layer.krkrtoolsLayoutFailed = true; }
+}
+
+function krkrtoolsNativeRunJSON(layer, x, y, text, color, face, vertical) {
+  var font = layer.font;
+  var size = font.height, advance = font.getTextWidth(text);
+  if(vertical) x -= size;
+  var offset = 0;
+  try { offset = krkrtoolsGlyphOffset(layer); } catch(e) {}
+  if(!vertical) y += offset;
+  return '{"left":' + x + ',"top":' + y
+    + ',"width":' + (vertical ? size : advance)
+    + ',"height":' + (vertical ? advance : size)
+    + ',"fontSize":' + size + ',"fontFace":' + krkrtoolsQuote(face)
+    + ',"chColor":' + color + ',"bold":' + (font.bold ? "true" : "false")
+    + ',"italic":' + (font.italic ? "true" : "false") + ',"vertical":' + (vertical ? "true" : "false")
+    + ',"text":' + krkrtoolsQuote(text) + '}';
+}
+
+function krkrtoolsRecordDirectText(layer, x, y, text, color) {
+  try {
+    if(text == "") return;
+    layer.krkrtoolsText = (typeof layer.krkrtoolsText == "undefined" ? "" : layer.krkrtoolsText) + text;
+    if(layer.krkrtoolsLayoutFailed) return;
+    if(typeof layer.krkrtoolsRuns == "undefined") layer.krkrtoolsRuns = [];
+    var font = layer.font;
+    var vertical = font.angle == 2700;
+    layer.krkrtoolsRuns.add(krkrtoolsNativeRunJSON(layer, x, y, text, color, font.face, vertical));
+  } catch(e) { layer.krkrtoolsLayoutFailed = true; }
+}
+
+function krkrtoolsRunsJSON(layer) {
+  try {
+    if(layer.krkrtoolsLayoutFailed) return "[]";
+    var runs = [];
+    if(typeof layer.krkrtoolsRuns != "undefined") runs.assign(layer.krkrtoolsRuns);
+    var current = krkrtoolsCurrentLineJSON(layer);
+    for(var i = 0; i < current.count; i++) runs.add(current[i]);
+    return '[' + runs.join(',') + ']';
+  } catch(e) { return "[]"; }
+}
+
+function krkrtoolsLayerInfo(layer, text) {
+  // Read the message-layer geometry and font so a browser-side overlay can
+  // place selectable text exactly over the game's own message layer. Every
+  // read is guarded: games with a custom messagelayer.tjs may not expose a
+  // member, and the overlay must degrade rather than fail the whole state.
+  var fallback = '{"left":0,"top":0,"width":0,"height":0,"fontFace":"","fontSize":0,"lineSize":0,"lineSpacing":0,"pitch":0,"bold":false,"vertical":false,"align":-1,"chColor":16777215,"marginL":0,"marginT":0,"marginR":0,"marginB":0,"text":' + krkrtoolsQuote(text) + '}';
+  try {
+    var num = function(value, fallback2) { return typeof value == "undefined" || value === null ? fallback2 : value; };
+    var face = typeof layer.fontFace == "undefined" ? "" : string(layer.fontFace);
+    return '{"left":' + num(layer.left, 0) + ',"top":' + num(layer.top, 0)
+      + ',"width":' + num(layer.width, 0) + ',"height":' + num(layer.height, 0)
+      + ',"fontFace":' + krkrtoolsQuote(face)
+      + ',"fontSize":' + num(layer.fontSize, 0) + ',"lineSize":' + num(layer.lineSize, 0)
+      + ',"lineSpacing":' + num(layer.lineSpacing, 0) + ',"pitch":' + num(layer.pitch, 0)
+      + ',"bold":' + (layer.bold ? "true" : "false")
+      + ',"vertical":' + (layer.vertical ? "true" : "false")
+      + ',"align":' + num(layer.align, -1)
+      + ',"chColor":' + num(layer.chColor, 16777215)
+      + ',"marginL":' + num(layer.marginL, 0) + ',"marginT":' + num(layer.marginT, 0)
+      + ',"marginR":' + num(layer.marginR, 0) + ',"marginB":' + num(layer.marginB, 0)
+      + ',"runs":' + krkrtoolsRunsJSON(layer)
+      + ',"text":' + krkrtoolsQuote(text) + '}';
+  } catch(e) { return fallback; }
+}
+
+// KAG's history is a separate modal layer. Read the same visible rows and
+// positions as drawLine/drawPage, including scrolling implemented by copyRect.
+function krkrtoolsHistoryInfo(history) {
+  var text = "", runs = [];
+  var start = history.dispStart;
+  var pageMode = history.everypage;
+  var count = pageMode ? history.repageLine : Math.min(history.dispLines, history.dataLines - start);
+  var page = pageMode ? history.getPage(start) : null;
+  var vertical = history.verticalView;
+  for(var i = 0; i < count; i++) {
+    var line = pageMode ? page[i] : history.getLine(i + start);
+    if(line === void || line == "") continue;
+    var indent = pageMode ? history.getLineStart2(start, i) : history.getLineStart(i + start);
+    var x = vertical ? history.width - history.marginR - i * history.lineHeight : history.marginL + indent;
+    var y = history.marginT + history.controlHeight + (vertical ? indent : i * history.lineHeight);
+    var color = history.historyColor;
+    if(!pageMode && typeof history.getActionInfo != "undefined" && history.getActionInfo(i + start) !== void)
+      color = history.actionColor;
+    if(text != "") text += "\n";
+    text += line;
+    runs.add(krkrtoolsNativeRunJSON(history, x, y, line, color, history.fontName, vertical));
+  }
+  var json = '{"left":' + history.left + ',"top":' + history.top
+    + ',"width":' + history.width + ',"height":' + history.height
+    + ',"text":' + krkrtoolsQuote(text) + ',"runs":[' + runs.join(',') + ']}';
+  return %["text"=>text, "json"=>json];
+}
+
+function krkrtoolsState(slot = 0) {
+  if(typeof global.kag == "undefined") return '{"ready":false}';
+  var text = "";
+  var layerJSON = "";
+  var windowWidth = 0, windowHeight = 0;
+  if(typeof kag.fore != "undefined" && typeof kag.fore.base != "undefined" && kag.fore.base !== null) {
+    windowWidth = kag.fore.base.width;
+    windowHeight = kag.fore.base.height;
+  }
+  try {
+    if(kag.innerWidth > 0 && kag.innerHeight > 0) {
+      windowWidth = kag.innerWidth;
+      windowHeight = kag.innerHeight;
+    }
+  } catch(e) {}
+  var historyVisible = false;
+  try { historyVisible = kag.historyLayer !== null && kag.historyLayer.visible; } catch(e) {}
+  if(historyVisible) {
+    try {
+      var history = krkrtoolsHistoryInfo(kag.historyLayer);
+      text = history.text;
+      layerJSON = history.json;
+    } catch(e) {}
+  } else {
+    for(var i = 0; i < kag.fore.messages.count; i++) {
+      var layer = kag.fore.messages[i];
+      if(!layer.visible) continue;
+      if(typeof layer.krkrtoolsText == "undefined" || layer.krkrtoolsText == "") continue;
+      if(text != "") text += "\n";
+      text += layer.krkrtoolsText;
+      if(layerJSON != "") layerJSON += ",";
+      layerJSON += krkrtoolsLayerInfo(layer, layer.krkrtoolsText);
+    }
+  }
+  var validSlot = slot >= 0 && slot < kag.numBookMarks;
+  var nativeMenus = krkrtoolsNativeSaveMenus();
+  return '{"ready":true,"customSaveMenu":' + (nativeMenus ? "false" : "true")
+    + ',"canSave":' + (nativeMenus && validSlot && kag.canStore() && !kag.readOnlyMode && !kag.bookMarkProtectedStates[slot] ? "true" : "false")
+    + ',"canLoad":' + (nativeMenus && validSlot && kag.canRestore() && Storages.isExistentStorage(kag.getBookMarkFileNameAtNum(slot)) ? "true" : "false")
+    + ',"text":' + krkrtoolsQuote(text) + ',"history":' + (historyVisible ? "true" : "false")
+    + ',"scene":' + krkrtoolsQuote(kag.conductor.curStorage)
+    + ',"windowWidth":' + windowWidth + ',"windowHeight":' + windowHeight
+    + ',"layers":[' + layerJSON + ']}';
+}
+

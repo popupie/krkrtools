@@ -1,21 +1,8 @@
+import { scriptSource } from "./script-source.mjs";
+
 // Recognize the KAG/Krkr2Compat font-picker loader.
 export function adaptFontLoader(raw) {
-  let text, encode;
-  if (raw[0] === 0xff && raw[1] === 0xfe) {
-    text = raw.subarray(2).toString("utf16le");
-    encode = (s) =>
-      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(s, "utf16le")]);
-  } else if (raw[0] === 0xfe && raw[1] === 0xff) {
-    text = Buffer.from(raw.subarray(2)).swap16().toString("utf16le");
-    encode = (s) =>
-      Buffer.concat([
-        Buffer.from([0xfe, 0xff]),
-        Buffer.from(s, "utf16le").swap16(),
-      ]);
-  } else {
-    text = raw.toString("latin1");
-    encode = (s) => Buffer.from(s, "latin1");
-  }
+  let { text, encode } = scriptSource(raw);
   const code = text.replace(
     /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu,
     (match, quote) => quote ?? " ".repeat(match.length),
