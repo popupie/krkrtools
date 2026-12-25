@@ -14,21 +14,30 @@ import { defaultRuntimeCacheDir } from "../../runtime/cache.mjs";
 import { listFiles, requireDirectory } from "../../files.mjs";
 
 const MAX = 64 * 1024 ** 2;
+const requiredNames = ["ruffle.js", "LICENSE_MIT", "LICENSE_APACHE"];
+const webpackChunk = /^core\.ruffle\.[a-f0-9]+\.js$/u;
+const webpackWasm = /^[a-f0-9]+\.wasm$/u;
+const esbuildWasm = /^ruffle_web_bg\.[A-Z0-9]+\.wasm$/u;
+const esbuildMvpWasm = /^ruffle_web-wasm_mvp_bg\.[A-Z0-9]+\.wasm$/u;
 const payloadName = (name) =>
-  /^(?:ruffle\.js|core\.ruffle\.[a-f0-9]+\.js|[a-f0-9]+\.wasm|LICENSE_(?:MIT|APACHE))$/u.test(
-    name,
+  requiredNames.includes(name) ||
+  [webpackChunk, webpackWasm, esbuildWasm, esbuildMvpWasm].some((pattern) =>
+    pattern.test(name),
   );
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function validateFiles(files) {
-  if (
-    !files.some((f) => f.path === "ruffle.js") ||
-    !files.some((f) => f.path.endsWith(".wasm")) ||
-    !files.some((f) => f.path.startsWith("core.ruffle.")) ||
-    !files.some((f) => f.path === "LICENSE_MIT") ||
-    !files.some((f) => f.path === "LICENSE_APACHE")
-  )
+  const names = files.map((file) => file.path);
+  const missing = requiredNames.filter((name) => !names.includes(name));
+  if (missing.length)
     throw new Error(
-      "Ruffle folder needs ruffle.js, core chunks, Wasm and both licenses.",
+      `Ruffle folder is missing required files: ${missing.join(", ")}.`,
+    );
+  const has = (pattern) => names.some((name) => pattern.test(name));
+  const webpack = has(webpackChunk) && has(webpackWasm);
+  const esbuild = has(esbuildWasm) && has(esbuildMvpWasm);
+  if (!webpack && !esbuild)
+    throw new Error(
+      "Ruffle folder needs both esbuild Wasm files or the Webpack core chunks and Wasm.",
     );
   if (files.length > 32 || files.reduce((n, f) => n + f.bytes, 0) > MAX)
     throw new Error("Ruffle payload exceeds its limits.");

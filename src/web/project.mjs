@@ -9,7 +9,7 @@ import {
 } from "../files.mjs";
 import { readXp3 } from "../archive/xp3.mjs";
 import { classifyGame } from "../inspect/classify.mjs";
-import { selectArchives } from "./archives.mjs";
+import { reviewArchiveOrder, selectArchives } from "./archives.mjs";
 import { desktopAllowsLooseAssets, isCombinedWebExport } from "./layout.mjs";
 
 export const IGNORED_ROOTS = new Set([
@@ -38,7 +38,7 @@ export async function planWebExport(
     archiveLookup,
     compatibility,
     maxBytes,
-    requestedArchives,
+    chooseArchiveOrder,
   },
 ) {
   const automaticLookup = archiveLookup === "auto";
@@ -84,13 +84,17 @@ export async function planWebExport(
       (!separate && name.toLowerCase() === "web"),
   });
   const archiveFiles = allFiles.filter((file) => /\.xp3$/iu.test(file.path));
-  const selection = selectArchives(archiveFiles, requestedArchives);
+  const selection =
+    chooseArchiveOrder && archiveFiles.length > 1
+      ? await reviewArchiveOrder(archiveFiles, chooseArchiveOrder)
+      : selectArchives(archiveFiles);
   // A combined export can always retain the existing desktop archives.
   // Replace them only when the desktop executable allows a loose data/
   // project and the entire original archive set can be represented there.
+  // The order chosen in the prompt can differ from the desktop game's.
   const canReplaceArchiveSet =
     !separate &&
-    selection.files.length === archiveFiles.length &&
+    selection.mode === "automatic" &&
     selection.files.some((file) => pathKey(file.path) === "data.xp3") &&
     selection.files.every((file) => !file.path.includes("/")) &&
     !combinedEntries.some((name) => name.toLowerCase() === "data") &&

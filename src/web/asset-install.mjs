@@ -25,7 +25,7 @@ export function createAssetInstaller(payload) {
       const { bytes, sha256 } = await hashFile(full);
       if (bytes === previous.bytes && sha256 === previous.sha256) return;
       throw new Error(
-        `Conflicting base archive file: ${path} in ${previous.source} and ${origin}. Specify each --archive in load order to choose which archive overrides it.`,
+        `Conflicting base archive file: ${path} in ${previous.source} and ${origin}. Run web in a terminal and place the preferred archive later in the order.`,
       );
     }
     if (previous && (!allowOverride || previous.path !== physical))
@@ -65,10 +65,10 @@ export async function installArchiveAssets({
   const filenameMappings = [];
   const patchOverrides = [];
   const archiveFilters = [];
+  const reviewedOrder = selection.mode === "interactive";
   for (let index = 0; index < parsed.length; index++) {
     const archive = parsed[index];
-    const explicitOrder = selection.mode === "explicit";
-    const isPatch = explicitOrder || selection.patches.includes(archive.source);
+    const isPatch = selection.patches.includes(archive.source);
     const extracted = join(staging, `.archive-${index}`);
     await mkdir(extracted);
     const extraction = await extractXp3To(archive, extracted, {
@@ -131,8 +131,8 @@ export async function installArchiveAssets({
         }
       }
       await install(physical, join(extracted, physical), archive.source, {
-        allowOverride: index > 0 && (explicitOrder || isPatch),
-        allowIdentical: !explicitOrder && !isPatch,
+        allowOverride: index > 0 && (reviewedOrder || isPatch),
+        allowIdentical: !reviewedOrder && !isPatch,
       });
     }
     await rm(extracted, { recursive: true });

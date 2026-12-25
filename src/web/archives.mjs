@@ -1,51 +1,56 @@
-import { assertUniquePaths, pathKey, safeRelativePath } from "../files.mjs";
+import { basename } from "node:path";
+import { assertUniquePaths, pathKey } from "../files.mjs";
 
 function ambiguous(files, reason) {
   return new Error(
     `Cannot determine the XP3 archive order: ${reason}. ` +
-      `Specify each --archive in load order (base first, patches last). Found: ${files.map((file) => file.path).join(", ")}`,
+      `Run web in a terminal to review the order. Found: ${files.map((file) => file.path).join(", ")}`,
   );
 }
 
-export function selectArchives(files, requested = []) {
+function comparePaths(a, b) {
+  const left = pathKey(a.path);
+  const right = pathKey(b.path);
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function comparePatchNumbers(a, b) {
+  if (a.number < b.number) return -1;
+  if (a.number > b.number) return 1;
+  return comparePaths(a.file, b.file);
+}
+
+function sortArchives(files, allowAmbiguous = false) {
   assertUniquePaths(files);
-  if (requested.length) {
-    const byKey = new Map(files.map((file) => [pathKey(file.path), file]));
-    const selected = requested.map((path) => {
-      const file = byKey.get(pathKey(safeRelativePath(path)));
-      if (!file)
-        throw new Error(`Archive was not found in the game folder: ${path}`);
-      return file;
-    });
-    if (new Set(selected.map((file) => file.path)).size !== selected.length)
-      throw new Error("An archive was selected more than once.");
-    return { files: selected, mode: "explicit", patches: [] };
-  }
-  if (files.length <= 1) return { files, mode: "automatic", patches: [] };
+  if (files.length <= 1 && !allowAmbiguous) return { files, patches: [] };
   const base = files.find((file) => pathKey(file.path) === "data.xp3");
-  if (!base)
+  if (!base && !allowAmbiguous)
     throw ambiguous(files, "multiple archives without a root data.xp3");
   const assets = [];
-  const patches = [];
+  const specialPatches = [];
   const appendPatches = [];
-  let specialPatch = null;
-  for (const file of files.filter((file) => file !== base)) {
-    const name = pathKey(file.path);
-    if (name.includes("/"))
+  const patches = [];
+  const otherPatches = [];
+  for (const file of files) {
+    if (file === base) continue;
+    if (file.path.includes("/") && !allowAmbiguous)
       throw ambiguous(files, `nested archive ${file.path}`);
+    const name = pathKey(basename(file.path));
     if (!name.startsWith("patch")) {
       assets.push(file);
       continue;
     }
     if (name === "patch_sp.xp3") {
-      if (specialPatch) throw ambiguous(files, "duplicate patch_sp.xp3");
-      specialPatch = file;
+      specialPatches.push(file);
       continue;
     }
     const appendMatch = /^patch_append(\d+)\.xp3$/u.exec(name);
     if (appendMatch) {
       const number = BigInt(appendMatch[1]);
-      if (number < 1n || number.toString() !== appendMatch[1])
+      if (
+        !allowAmbiguous &&
+        (number < 1n || number.toString() !== appendMatch[1])
+      )
         throw ambiguous(
           files,
           `nonstandard patch append number in ${file.path}`,
@@ -54,64 +59,84 @@ export function selectArchives(files, requested = []) {
       continue;
     }
     const match = /^patch(?:(\d+)|_(\d+))?\.xp3$/u.exec(name);
-    if (!match)
-      throw ambiguous(files, `nonstandard patch archive ${file.path}`);
+    if (!match) {
+      if (!allowAmbiguous)
+        throw ambiguous(files, `nonstandard patch archive ${file.path}`);
+      otherPatches.push(file);
+      continue;
+    }
     const digits = match[1] ?? match[2] ?? "1";
     const number = BigInt(digits);
     const style = match[2] === undefined ? "classic" : "underscore";
     if (
-      number.toString() !== digits ||
-      (style === "classic" && match[1] !== undefined && number < 2n)
+      !allowAmbiguous &&
+      (number.toString() !== digits ||
+        (style === "classic" && match[1] !== undefined && number < 2n))
     )
       throw ambiguous(files, `nonstandard patch number in ${file.path}`);
     patches.push({ file, number, style });
   }
-  assets.sort((a, b) =>
-    pathKey(a.path) < pathKey(b.path)
-      ? -1
-      : pathKey(a.path) > pathKey(b.path)
-        ? 1
-        : 0,
-  );
-  if (new Set(patches.map((patch) => patch.style)).size > 1)
-    throw ambiguous(
-      files,
-      "mixed patch.xp3 and patch_0.xp3 naming conventions",
-    );
-  patches.sort((a, b) =>
-    a.number < b.number ? -1 : a.number > b.number ? 1 : 0,
-  );
-  let expected =
-    patches[0]?.style === "underscore"
-      ? 0n
-      : patches[0]?.number === 1n
-        ? 1n
-        : 2n;
-  for (const patch of patches) {
-    if (patch.number !== expected++)
-      throw ambiguous(files, "a gap in the numbered patch sequence");
+  assets.sort(comparePaths);
+  specialPatches.sort(comparePaths);
+  appendPatches.sort(comparePatchNumbers);
+  patches.sort(comparePatchNumbers);
+  otherPatches.sort(comparePaths);
+  if (!allowAmbiguous) {
+    if (new Set(patches.map((patch) => patch.style)).size > 1)
+      throw ambiguous(
+        files,
+        "mixed patch.xp3 and patch_0.xp3 naming conventions",
+      );
+    let expected =
+      patches[0]?.style === "underscore"
+        ? 0n
+        : patches[0]?.number === 1n
+          ? 1n
+          : 2n;
+    for (const patch of patches) {
+      if (patch.number !== expected++)
+        throw ambiguous(files, "a gap in the numbered patch sequence");
+    }
+    let expectedAppend = 1n;
+    for (const patch of appendPatches) {
+      if (patch.number !== expectedAppend++)
+        throw ambiguous(files, "a gap in the numbered patch append sequence");
+    }
   }
-  appendPatches.sort((a, b) =>
-    a.number < b.number ? -1 : a.number > b.number ? 1 : 0,
-  );
-  let expectedAppend = 1n;
-  for (const patch of appendPatches) {
-    if (patch.number !== expectedAppend++)
-      throw ambiguous(files, "a gap in the numbered patch append sequence");
-  }
+  const orderedPatches = [
+    ...specialPatches,
+    ...appendPatches.map((patch) => patch.file),
+    ...patches.map((patch) => patch.file),
+    ...otherPatches,
+  ];
   return {
-    files: [
-      base,
-      ...assets,
-      ...(specialPatch ? [specialPatch] : []),
-      ...appendPatches.map((patch) => patch.file),
-      ...patches.map((patch) => patch.file),
-    ],
-    mode: "automatic",
-    patches: [
-      ...(specialPatch ? [specialPatch.path] : []),
-      ...appendPatches.map((patch) => patch.file.path),
-      ...patches.map((patch) => patch.file.path),
-    ],
+    files: [...(base ? [base] : []), ...assets, ...orderedPatches],
+    patches: orderedPatches.map((file) => file.path),
+  };
+}
+
+export function selectArchives(files) {
+  return { ...sortArchives(files), mode: "automatic" };
+}
+
+export async function reviewArchiveOrder(files, chooseOrder) {
+  const suggested = sortArchives(files, true);
+  const byPath = new Map(suggested.files.map((file) => [file.path, file]));
+  const order = await chooseOrder([...byPath.keys()], suggested.patches);
+  const selected =
+    Array.isArray(order) && Array.from(order, (path) => byPath.get(path));
+  if (
+    !selected ||
+    selected.length !== files.length ||
+    selected.includes(undefined) ||
+    new Set(selected).size !== files.length
+  )
+    throw new Error(
+      "The reviewed order must include each archive exactly once.",
+    );
+  return {
+    files: selected,
+    mode: "interactive",
+    patches: suggested.patches,
   };
 }

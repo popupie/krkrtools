@@ -27,7 +27,7 @@ export async function convertToWeb(
     offline = false,
     onRuntimeProgress,
     resourcesDir,
-    archives: requestedArchives = [],
+    chooseArchiveOrder,
     encoding = "Shift_JIS",
     gameId,
     entry = "startup.tjs",
@@ -78,7 +78,7 @@ export async function convertToWeb(
     archiveLookup,
     compatibility,
     maxBytes,
-    requestedArchives,
+    chooseArchiveOrder,
   });
   const { source, destination, id, saveStorage, plan, launchArgs } = project;
   ({ compatibility, archiveLookup } = plan);

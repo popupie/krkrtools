@@ -1,5 +1,6 @@
 import { convertToWeb } from "../web.mjs";
 import { migrateWebExport } from "../migrate.mjs";
+import { createArchiveOrderChooser } from "./archive-prompt.mjs";
 import { inputWithOverride, limit } from "./options.mjs";
 
 export async function runWebCommand(positional, options, { choose, write }) {
@@ -38,6 +39,7 @@ export async function runWebCommand(positional, options, { choose, write }) {
     encoding: options.encoding,
     runtimeCacheDir: options["cache-dir"],
     offline: Boolean(options.offline),
+    chooseArchiveOrder: createArchiveOrderChooser(write),
     chooseEncoding: choose,
     textEncoding: options["text-encoding"],
     textSource: options["text-source"],
@@ -75,7 +77,6 @@ export async function runWebCommand(positional, options, { choose, write }) {
     },
     entry: options.entry,
     gameId: options["game-id"],
-    archives: options.archive,
     archiveLookup: options["archive-lookup"],
     compatibility: options.compat,
     args: options.arg,

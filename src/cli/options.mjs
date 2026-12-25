@@ -38,7 +38,6 @@ Web options:
   --cache-dir <folder>        Runtime cache (default: ~/.cache/krkrtools, or XDG_CACHE_HOME).
   --ruffle <folder>           Use local Ruffle files for Flash (otherwise cached on demand).
   --offline                   Skip upstream checks.
-  --archive <relative.xp3>    Override automatic selection. Repeat to add archives.
   --archive-lookup <mode>     auto (default), path, or basename for flat KAG patches.
   --compat <profile>          auto (default), none, or kag3 for older KAG browser APIs.
   --resources <folder>        Override the runtime resource/ sidecars.
@@ -96,7 +95,7 @@ export const COMMAND_OPTIONS = {
       "text-encoding",
       "text-source",
     ],
-    repeat: ["archive", "arg"],
+    repeat: ["arg"],
   },
   serve: { values: ["port"] },
 };

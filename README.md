@@ -73,15 +73,6 @@ contiguous `patch.xp3`, `patch2.xp3`, etc. (or `patch_0.xp3`, `patch_1.xp3`,
 etc.) in numeric order. A detected KAG3 declaration enables its compatibility
 adapters and flat patch lookup.
 
-If the base archives conflict, nested archives appear, gaps exist, or mixed
-patch naming conventions are found, select every required archive in load
-order, base first and patches last:
-
-```sh
-krkrtools web "/path/to/Game" \
-  --archive data.xp3 --archive patch.xp3
-```
-
 Use `-r` (`--runtime`) to use a local copy of the runtime ZIP, and pass
 `--offline` to skip the upstream metadata check. Use `--cache-dir` to choose a
 different runtime cache (default: `~/.cache/krkrtools`, with `XDG_CACHE_HOME`
@@ -105,7 +96,7 @@ the complete original archive set into `data/` and share unmodified assets
 with the browser export. The original archives are removed after both
 versions have been published. Games that enforce XP3 loading, executables
 whose setting cannot be verified, and games whose original data cannot be
-faithfully laid out in `data/` keep their XP3 files in a combined export.
+laid out in `data/` keep their XP3 files in a combined export.
 
 ### Migrate an existing web export
 
