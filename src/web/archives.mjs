@@ -27,12 +27,30 @@ export function selectArchives(files, requested = []) {
     throw ambiguous(files, "multiple archives without a root data.xp3");
   const assets = [];
   const patches = [];
+  const appendPatches = [];
+  let specialPatch = null;
   for (const file of files.filter((file) => file !== base)) {
     const name = pathKey(file.path);
     if (name.includes("/"))
       throw ambiguous(files, `nested archive ${file.path}`);
     if (!name.startsWith("patch")) {
       assets.push(file);
+      continue;
+    }
+    if (name === "patch_sp.xp3") {
+      if (specialPatch) throw ambiguous(files, "duplicate patch_sp.xp3");
+      specialPatch = file;
+      continue;
+    }
+    const appendMatch = /^patch_append(\d+)\.xp3$/u.exec(name);
+    if (appendMatch) {
+      const number = BigInt(appendMatch[1]);
+      if (number < 1n || number.toString() !== appendMatch[1])
+        throw ambiguous(
+          files,
+          `nonstandard patch append number in ${file.path}`,
+        );
+      appendPatches.push({ file, number });
       continue;
     }
     const match = /^patch(?:(\d+)|_(\d+))?\.xp3$/u.exec(name);
@@ -73,9 +91,27 @@ export function selectArchives(files, requested = []) {
     if (patch.number !== expected++)
       throw ambiguous(files, "a gap in the numbered patch sequence");
   }
+  appendPatches.sort((a, b) =>
+    a.number < b.number ? -1 : a.number > b.number ? 1 : 0,
+  );
+  let expectedAppend = 1n;
+  for (const patch of appendPatches) {
+    if (patch.number !== expectedAppend++)
+      throw ambiguous(files, "a gap in the numbered patch append sequence");
+  }
   return {
-    files: [base, ...assets, ...patches.map((patch) => patch.file)],
+    files: [
+      base,
+      ...assets,
+      ...(specialPatch ? [specialPatch] : []),
+      ...appendPatches.map((patch) => patch.file),
+      ...patches.map((patch) => patch.file),
+    ],
     mode: "automatic",
-    patches: patches.map((patch) => patch.file.path),
+    patches: [
+      ...(specialPatch ? [specialPatch.path] : []),
+      ...appendPatches.map((patch) => patch.file.path),
+      ...patches.map((patch) => patch.file.path),
+    ],
   };
 }

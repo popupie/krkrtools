@@ -23,6 +23,7 @@ export const IGNORED_EXTENSIONS = new Set([
   ".dll",
   ".tpm",
   ".xp3",
+  ".sig",
   ".pdb",
 ]);
 

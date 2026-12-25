@@ -92,12 +92,19 @@ function parseFile(body, archiveSize, archiveOffset) {
       "Unsupported or malformed XP3 File entry (info/segm/adlr required).",
     );
   const nameLength = info.readUInt16LE(20) * 2;
-  if (info.length !== 22 + nameLength)
+  let nameBytes = info.subarray(22);
+  if (
+    nameBytes.length === nameLength + 2 &&
+    nameBytes[nameBytes.length - 2] === 0 &&
+    nameBytes[nameBytes.length - 1] === 0
+  ) {
+    nameBytes = nameBytes.subarray(0, nameLength);
+  } else if (nameBytes.length !== nameLength)
     throw new Error("Invalid XP3 filename length.");
   const decoded = new TextDecoder("utf-16le", {
     fatal: true,
     ignoreBOM: true,
-  }).decode(info.subarray(22));
+  }).decode(nameBytes);
   const path = safeRelativePath(decoded);
   const flags = info.readUInt32LE(0);
   const size = uint64(info, 4);
@@ -131,12 +138,26 @@ function parseFile(body, archiveSize, archiveOffset) {
       storedSize: stored,
     });
   }
-  if (
-    size !== originalTotal ||
-    storedSize !== storedTotal ||
-    (size > 0 && !segments.length)
-  )
-    throw new Error(`XP3 segment totals do not match: ${path}`);
+
+  const isProtectedNotice = path.startsWith("$$$ This is a protected archive");
+  const totalsMatch =
+    size === originalTotal &&
+    storedSize === storedTotal &&
+    (size === 0 || segments.length > 0);
+  if (!totalsMatch) {
+    if (!isProtectedNotice)
+      throw new Error(`XP3 segment totals do not match: ${path}`);
+    return {
+      path,
+      size: originalTotal,
+      storedSize: storedTotal,
+      flags,
+      protected: Boolean(flags & 0x80000000),
+      adler32: adlr.readUInt32LE(0),
+      segments,
+      placeholder: true,
+    };
+  }
   return {
     path,
     size,
@@ -169,6 +190,7 @@ export async function readXp3(
         ),
       ) + archiveOffset;
     const entries = [];
+    const placeholders = [];
     const visited = new Set();
     let indexBytes = 0;
     while (true) {
@@ -207,9 +229,14 @@ export async function readXp3(
       indexBytes += size;
       for (const chunk of chunks(index, "index")) {
         if (chunk.tag !== "File") continue;
+        const entry = parseFile(chunk.body, details.size, archiveOffset);
+        if (entry.placeholder) {
+          placeholders.push(entry);
+          continue;
+        }
         if (entries.length >= maxFiles)
           throw new Error("XP3 file count exceeds the metadata limit.");
-        entries.push(parseFile(chunk.body, details.size, archiveOffset));
+        entries.push(entry);
       }
       if (!(flag & 0x80)) break;
       next =
@@ -235,6 +262,7 @@ export async function readXp3(
       bytes,
       files: entries.length,
       entries,
+      placeholders,
     };
   } finally {
     await handle.close();

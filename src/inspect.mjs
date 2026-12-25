@@ -81,7 +81,7 @@ export function formatInspection(result) {
     result.path,
     ...archives.map(
       (archive) =>
-        `${archive.source ?? "XP3"}: ${archive.files} files, ${archive.bytes} expanded bytes, ${archive.archiveBytes} archive bytes, ${archive.entries.filter((entry) => entry.protected).length} protected entries`,
+        `${archive.source ?? "XP3"}: ${archive.files} files, ${archive.bytes} expanded bytes, ${archive.archiveBytes} archive bytes, ${archive.entries.filter((entry) => entry.protected).length} protected entries${archive.placeholders?.length ? `, ${archive.placeholders.length} protected-notice placeholder${archive.placeholders.length === 1 ? "" : "s"} skipped` : ""}`,
     ),
     ...(result.kind === "folder"
       ? [`Loose startup scripts: ${result.startupScripts.join(", ") || "none"}`]

@@ -22,6 +22,44 @@ function scriptTags(html) {
   );
 }
 
+function encodeLooseAssetUrl(raw) {
+  const value = String(raw);
+  const scheme = value.indexOf("://");
+  const slash = scheme < 0 ? 0 : value.indexOf("/", scheme + 3);
+  if (slash < 0) return value;
+  const rest = value.slice(slash);
+  const query = rest.search(/[?#]/u);
+  const path = query < 0 ? rest : rest.slice(0, query);
+  const suffix = query < 0 ? "" : rest.slice(query);
+  return (
+    value.slice(0, slash) +
+    path
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/") +
+    suffix
+  );
+}
+
+function patchLooseAssetUrlFetch(source) {
+  const helper = `function krkrzEncodeLooseAssetUrl(raw){var value=String(raw),scheme=value.indexOf("://"),slash=scheme<0?0:value.indexOf("/",scheme+3);if(slash<0)return value;var rest=value.slice(slash),query=rest.search(/[?#]/),path=query<0?rest:rest.slice(0,query),suffix=query<0?"":rest.slice(query);return value.slice(0,slash)+path.split("/").map(encodeURIComponent).join("/")+suffix;}`;
+  if (source.includes("function krkrzEncodeLooseAssetUrl")) return source;
+  const fetchNeedle = "var url=UTF8ToString(curl);";
+  if (!source.includes(fetchNeedle)) return source;
+  let patched = source.replace(
+    fetchNeedle,
+    "var url=krkrzEncodeLooseAssetUrl(UTF8ToString(curl));",
+  );
+  if (patched === source) return source;
+  const prefetchNeedle = "var url=webbase+list[idx++];";
+  if (patched.includes(prefetchNeedle))
+    patched = patched.replace(
+      prefetchNeedle,
+      "var url=krkrzEncodeLooseAssetUrl(webbase+list[idx++]);",
+    );
+  return `${helper}${patched}`;
+}
+
 async function validateRuntime(runtimeDir, resourcesDir, compatibility) {
   const root = await requireDirectory(runtimeDir);
   const htmlPath = (await exists(join(root, "krkrz.html")))
@@ -166,7 +204,15 @@ export async function installBrowserRuntime({
   const runtimeHashes = [];
   for (const file of runtimeFiles) {
     const target = join(staging, file.path);
-    const original = await copyAndHash(file.full, target);
+    let original = await copyAndHash(file.full, target);
+    if (file.path === "krkrz.js") {
+      const patched = patchLooseAssetUrlFetch(await readFile(target, "utf8"));
+      await writeFile(target, patched);
+      original = {
+        bytes: Buffer.byteLength(patched),
+        sha256: createHash("sha256").update(patched).digest("hex"),
+      };
+    }
     if (flash && file.path === "krkrz.js") {
       const patched = patchFlashVideoFactory(await readFile(target, "utf8"));
       await writeFile(target, patched);
