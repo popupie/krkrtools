@@ -119,14 +119,23 @@ export function selectArchives(files) {
   return { ...sortArchives(files), mode: "automatic" };
 }
 
-export async function reviewArchiveOrder(files, chooseOrder) {
-  const suggested = sortArchives(files, true);
-  const byPath = new Map(suggested.files.map((file) => [file.path, file]));
-  const order = await chooseOrder([...byPath.keys()], suggested.patches);
-  const selected =
-    Array.isArray(order) && Array.from(order, (path) => byPath.get(path));
+// Ask the user to confirm (and optionally re-order) the extracted archives.
+// suggestedPaths, when given, is the strict automatic order; the user is
+// shown it and any change marks the selection as interactive.
+export async function reviewArchiveOrder(files, chooseOrder, suggestedPaths) {
+  const suggestedArchives = sortArchives(files, true);
+  const suggested =
+    suggestedPaths ?? suggestedArchives.files.map((file) => file.path);
+  const byPath = new Map(
+    suggestedArchives.files.map((file) => [file.path, file]),
+  );
+  const order = await chooseOrder([...suggested], suggestedArchives.patches);
+  if (!Array.isArray(order))
+    throw new Error(
+      "The reviewed order must include each archive exactly once.",
+    );
+  const selected = order.map((path) => byPath.get(path));
   if (
-    !selected ||
     selected.length !== files.length ||
     selected.includes(undefined) ||
     new Set(selected).size !== files.length
@@ -136,7 +145,7 @@ export async function reviewArchiveOrder(files, chooseOrder) {
     );
   return {
     files: selected,
-    mode: "interactive",
-    patches: suggested.patches,
+    patches: suggestedArchives.patches,
+    suggested: [...suggested],
   };
 }

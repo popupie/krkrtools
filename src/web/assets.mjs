@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
-import { copyAndHash, hashFile, pathKey } from "../files.mjs";
+import { dirname, join, relative, sep } from "node:path";
+import { hashFile, pathKey } from "../files.mjs";
 import { detectGamePlugins } from "../inspect/plugins.mjs";
 import { decodeTextStream } from "../text-stream.mjs";
 import { convertTextFiles } from "../text-encoding.mjs";
@@ -10,6 +9,12 @@ import {
   createAssetInstaller,
   installArchiveAssets,
 } from "./asset-install.mjs";
+import {
+  assetRevision,
+  browserVariantPath,
+  BROWSER_VARIANT_DIR,
+  SHARED_DATA_ROOT,
+} from "./shared-data.mjs";
 
 export const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
 
@@ -51,7 +56,6 @@ export async function prepareGameAssets({
   staging,
   project,
   entry,
-  separate,
   maxBytes,
   onProgress,
 }) {
@@ -59,7 +63,20 @@ export async function prepareGameAssets({
   let { expandedBytes } = project;
   const payload = join(staging, ".payload");
   await mkdir(payload);
-  const { manifestEntries, install } = createAssetInstaller(payload);
+  let desktopData;
+  const originals = new Map();
+  const originalRoot = join(staging, ".originals");
+  // Keep the first version of each asset that a browser adapter replaces.
+  const preserveOriginal = async (file, target) => {
+    if (!desktopData || originals.has(file.path)) return;
+    const original = join(originalRoot, file.path);
+    await mkdir(dirname(original), { recursive: true });
+    await rename(target, original);
+    originals.set(file.path, { original, sha256: file.sha256 });
+  };
+  const { manifestEntries, install } = createAssetInstaller(payload, {
+    beforeReplace: preserveOriginal,
+  });
   const nativePlugins = allFiles
     .filter(
       (file) =>
@@ -82,7 +99,6 @@ export async function prepareGameAssets({
       install,
       nativePlugins,
     });
-  let desktopData;
   if (
     desktopArchiveCandidates.length &&
     !filenameMappings.length &&
@@ -90,18 +106,6 @@ export async function prepareGameAssets({
     manifestEntries.has("startup.tjs")
   ) {
     desktopData = join(staging, ".desktop-data");
-    await mkdir(desktopData);
-    // Save the original archive-derived files before browser-specific
-    // script and encoding changes. Unmodified assets share disk space.
-    for (const file of manifestEntries.values()) {
-      await copyAndHash(
-        join(payload, file.path),
-        join(desktopData, file.path),
-        {
-          linkSource: true,
-        },
-      );
-    }
   }
   // A loose project may keep its startup script directly in data/.
   const prefix =
@@ -116,7 +120,6 @@ export async function prepareGameAssets({
       prefix ? file.path.slice(prefix.length) : file.path,
       file.full,
       `loose:${file.path}`,
-      { linkSource: !separate },
     );
   }
   // Normalize standard encoded source before preflight and compatibility
@@ -159,6 +162,9 @@ export async function prepareGameAssets({
     scriptAdaptations,
     archiveFilters,
     desktopData,
+    originals,
+    originalRoot,
+    preserveOriginal,
   };
 }
 
@@ -197,7 +203,14 @@ export async function finalizeGameAssets({
   chooseEncoding,
   onTextWrite,
 }) {
-  const { payload, manifestEntries } = assets;
+  const {
+    payload,
+    manifestEntries,
+    desktopData,
+    originals,
+    originalRoot,
+    preserveOriginal,
+  } = assets;
   // Convert .txt assets in the payload before the manifest is built.
   let textConversion;
   if (textOptions.textEncoding !== "preserve") {
@@ -210,14 +223,11 @@ export async function finalizeGameAssets({
         write: onTextWrite,
         save: async (path, bytes) => {
           const rel = relative(payload, path).split(sep).join("/");
+          const entry = manifestEntries.get(pathKey(rel));
+          await preserveOriginal(entry, path);
           await rm(path, { force: true });
           await writeFile(path, bytes);
-          const hash = await hashFile(path);
-          const entry = manifestEntries.get(pathKey(rel));
-          if (entry) {
-            entry.bytes = hash.bytes;
-            entry.sha256 = hash.sha256;
-          }
+          Object.assign(entry, await hashFile(path));
         },
       });
     }
@@ -233,23 +243,46 @@ export async function finalizeGameAssets({
     files.map((file) => ({ ...file, size: file.bytes })),
     payload,
   );
-  const revision = createHash("sha256")
-    .update(JSON.stringify(files))
-    .digest("hex")
-    .slice(0, 24);
-  const gameRoot = `gamedata/${revision}`;
-  await mkdir(join(staging, "gamedata"));
-  await rename(payload, join(staging, gameRoot));
   const paths = files.map((file) => file.path);
-  if (paths.includes("krkrz_files.json"))
+  if (paths.some((path) => path.split("/")[0] === "krkrz_files.json"))
     throw new Error("Game uses the reserved krkrz_files.json manifest name.");
+  if (desktopData) {
+    if (paths.some((path) => path.split("/")[0] === BROWSER_VARIANT_DIR))
+      throw new Error(
+        `Game uses the reserved ${BROWSER_VARIANT_DIR} asset directory.`,
+      );
+    await mkdir(join(payload, BROWSER_VARIANT_DIR));
+    for (const file of files) {
+      const saved = originals.get(file.path);
+      const generated = file.source.startsWith("krkrtools:");
+      const target = join(payload, file.path);
+      if (generated || (saved && saved.sha256 !== file.sha256)) {
+        file.browserPath = browserVariantPath(file.path);
+        await rename(target, join(payload, file.browserPath));
+      }
+      if (saved) await rename(saved.original, target);
+    }
+    await rm(originalRoot, { recursive: true, force: true });
+  }
+  const revision = assetRevision(files);
+  const gameRoot = desktopData ? SHARED_DATA_ROOT : `gamedata/${revision}/`;
   await writeFile(
-    join(staging, gameRoot, "krkrz_files.json"),
+    join(payload, "krkrz_files.json"),
     `${JSON.stringify(paths)}\n`,
   );
+  if (!desktopData) await mkdir(join(staging, "gamedata"));
+  await rename(payload, desktopData ?? join(staging, gameRoot));
+  const manifest = {
+    version: 1,
+    engine: "kirikiri",
+    revision,
+    root: gameRoot,
+    files,
+    bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+  };
   await writeFile(
     join(staging, "asset_manifest.json"),
-    `${JSON.stringify({ version: 1, engine: "kirikiri", revision, root: `${gameRoot}/`, files, bytes: files.reduce((sum, file) => sum + file.bytes, 0) }, null, 2)}\n`,
+    `${JSON.stringify(manifest, null, 2)}\n`,
   );
 
   return { files, revision, gameRoot, textConversion };

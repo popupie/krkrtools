@@ -1,6 +1,9 @@
 import { convertToWeb } from "../web.mjs";
 import { migrateWebExport } from "../migrate.mjs";
-import { createArchiveOrderChooser } from "./archive-prompt.mjs";
+import {
+  createArchiveOrderChooser,
+  createRemoveArchivesChooser,
+} from "./archive-prompt.mjs";
 import { inputWithOverride, limit } from "./options.mjs";
 
 export async function runWebCommand(positional, options, { choose, write }) {
@@ -24,6 +27,8 @@ export async function runWebCommand(positional, options, { choose, write }) {
     const outputLine = `Output: ${result.outputDir}`;
     if (!result.migrated)
       return `Web export is already at version ${result.version}. No files were changed.\n${outputLine}`;
+    if (result.layoutUpgraded)
+      return `Migrated combined export to shared data/.\n${outputLine}`;
     if (result.previousVersion === result.version)
       return `Updated web export settings (web export version ${result.version}).\n${outputLine}`;
     return `Migrated web export from version ${result.previousVersion} to ${result.version}.\n${outputLine}`;
@@ -40,6 +45,7 @@ export async function runWebCommand(positional, options, { choose, write }) {
     runtimeCacheDir: options["cache-dir"],
     offline: Boolean(options.offline),
     chooseArchiveOrder: createArchiveOrderChooser(write),
+    chooseRemoveArchives: createRemoveArchivesChooser(write),
     chooseEncoding: choose,
     textEncoding: options["text-encoding"],
     textSource: options["text-source"],
@@ -82,5 +88,16 @@ export async function runWebCommand(positional, options, { choose, write }) {
     args: options.arg,
     maxBytes: limit(options["max-bytes"]),
   });
-  return `Output: ${result.output}`;
+  const outputLine = `Output: ${result.output}`;
+  if (separate === "false") {
+    const loose = result.looseAssets;
+    const disposition = result.archivesReplaced
+      ? "archives moved into data/"
+      : `XP3 archives kept: ${result.removalKeptReason}`;
+    const detail = loose.allowed
+      ? `${loose.detail}; ${disposition}`
+      : `${loose.detail}; XP3 archives kept`;
+    return `${outputLine}\nUnpacked assets: ${loose.allowed ? "allowed" : "not allowed"} (${detail})`;
+  }
+  return outputLine;
 }

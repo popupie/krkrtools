@@ -1,9 +1,10 @@
 import { createReadStream } from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { isInside, requireDirectory, safeRelativePath } from "./files.mjs";
-import { isCombinedWebExport } from "./web/layout.mjs";
+import { readCombinedWebExport } from "./web/layout.mjs";
+import { browserVariantPath, SHARED_DATA_ROOT } from "./web/shared-data.mjs";
 
 const MIME = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -45,15 +46,47 @@ export function parseRange(header, size) {
   return { start, end: Math.min(last, size - 1) };
 }
 
+async function loadSharedData(webRoot, metadata) {
+  if (metadata?.data?.root !== SHARED_DATA_ROOT) return null;
+  const root = join(dirname(webRoot), "data");
+  const directory = await lstat(root).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!directory?.isDirectory())
+    throw new Error("The combined export needs its sibling data/ directory.");
+  const manifest = JSON.parse(
+    await readFile(join(webRoot, "asset_manifest.json"), "utf8"),
+  );
+  if (manifest.root !== SHARED_DATA_ROOT || !Array.isArray(manifest.files))
+    throw new Error("Invalid shared game asset manifest.");
+  const files = new Set(["krkrz_files.json"]);
+  for (const file of manifest.files) {
+    const path = safeRelativePath(file.path);
+    if (
+      path !== file.path ||
+      (file.browserPath !== undefined &&
+        file.browserPath !== browserVariantPath(path))
+    )
+      throw new Error(`Invalid shared game asset path: ${file.path}`);
+    files.add(file.browserPath ?? path);
+  }
+  return { root, files };
+}
+
 export async function serveWebExport(
   rootDir,
   { port = 4178, host = "127.0.0.1" } = {},
 ) {
   const root = await requireDirectory(rootDir);
   const combinedRoot = join(root, "web");
-  const combined = await isCombinedWebExport(combinedRoot);
+  const combined = await readCombinedWebExport(combinedRoot);
   const webRoot = combined ? combinedRoot : root;
   const launchPath = combined ? "/web/" : "/";
+  const metadata =
+    combined ??
+    (basename(root) === "web" ? await readCombinedWebExport(root) : null);
+  const sharedData = await loadSharedData(webRoot, metadata);
   const index = await lstat(join(webRoot, "index.html")).catch((error) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
@@ -80,7 +113,13 @@ export async function serveWebExport(
       const pathname = queryStart < 0 ? target : target.slice(0, queryStart);
       let requested = decodeURIComponent(pathname);
       if (!requested.startsWith("/")) throw new Error("Invalid URL path.");
-      if (combined) {
+      let fileRoot = webRoot;
+      if (sharedData && requested.startsWith("/data/")) {
+        requested = safeRelativePath(requested.slice("/data/".length));
+        if (!sharedData.files.has(requested))
+          throw new Error("File is outside the shared asset manifest.");
+        fileRoot = sharedData.root;
+      } else if (combined) {
         if (requested === "/" || requested === "/web") {
           const query = queryStart < 0 ? "" : target.slice(queryStart);
           response.writeHead(302, { Location: launchPath + query });
@@ -92,9 +131,9 @@ export async function serveWebExport(
         requested = requested.slice(launchPath.length);
       } else requested = requested.slice(1);
       if (!requested || requested.endsWith("/")) requested += "index.html";
-      const path = join(webRoot, safeRelativePath(requested));
+      const path = join(fileRoot, safeRelativePath(requested));
       const actual = await realpath(path);
-      if (!isInside(webRoot, actual))
+      if (!isInside(fileRoot, actual))
         throw new Error("Path escapes the export folder.");
       const file = await lstat(actual);
       if (!file.isFile()) throw new Error("Not a file.");

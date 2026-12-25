@@ -1,7 +1,6 @@
 import { constants } from "node:fs";
 import {
   copyFile,
-  link,
   lstat,
   mkdtemp,
   readFile,
@@ -12,26 +11,65 @@ import { basename, join } from "node:path";
 import { inspectExecutable } from "../inspect/pe.mjs";
 import { publishDirectory } from "../files.mjs";
 
-export async function desktopAllowsLooseAssets(files) {
+// Report whether the game's desktop executable permits a loose data/ folder.
+// Returns { allowed, verified, detail }; `verified` is false when the
+// executables cannot be read or carry no security record, in which case the
+// setting cannot be confirmed either way.
+export async function inspectLooseAssetAllowance(files) {
   const executables = files.filter((file) => /\.exe$/iu.test(file.path));
+  if (!executables.length)
+    return {
+      allowed: false,
+      verified: false,
+      detail: "no executable found; loose-asset support cannot be verified",
+    };
   let allowed = false;
   for (const file of executables) {
     let report;
     try {
       report = await inspectExecutable(file.full, { securityOnly: true });
     } catch {
-      return false;
+      return {
+        allowed: false,
+        verified: false,
+        detail: `could not read ${file.path}`,
+      };
     }
     const security = report?.securityOptions;
     if (!security) continue;
-    if (security.forcedataxp3 !== 0) return false;
+    if (security.forcedataxp3 === null)
+      return {
+        allowed: false,
+        verified: false,
+        detail: `${file.path} carries an unreadable security record`,
+      };
+    if (security.forcedataxp3 !== 0)
+      return {
+        allowed: false,
+        verified: true,
+        detail: `${file.path} requires XP3 (forcedataxp3=${security.forcedataxp3})`,
+      };
     // data.xp3 and data/ are auto-discovered next to the executable.
     if (!file.path.includes("/")) allowed = true;
   }
-  return allowed;
+  if (allowed)
+    return {
+      allowed: true,
+      verified: true,
+      detail: "executable permits a loose data/ folder",
+    };
+  return {
+    allowed: false,
+    verified: false,
+    detail: "no root-level executable permits a loose data/ folder",
+  };
 }
 
-// Retire archives only after both the raw desktop data and the web export
+export async function desktopAllowsLooseAssets(files) {
+  return (await inspectLooseAssetAllowance(files)).allowed;
+}
+
+// Retire archives only after both the shared data and the web export
 // have been published. A reversible rename phase keeps a failed removal
 // from leaving some archives missing and others in place.
 export async function removeDesktopArchives(source, archives) {
@@ -55,11 +93,7 @@ export async function removeDesktopArchives(source, archives) {
   } catch (error) {
     try {
       for (const { original, target } of moved.reverse()) {
-        try {
-          await link(target, original);
-        } catch {
-          await copyFile(target, original, constants.COPYFILE_EXCL);
-        }
+        await copyFile(target, original, constants.COPYFILE_EXCL);
         await rm(target);
       }
       await rm(backup, { recursive: true, force: true });
@@ -73,20 +107,24 @@ export async function removeDesktopArchives(source, archives) {
   await rm(backup, { recursive: true });
 }
 
-export async function isCombinedWebExport(folder) {
+export async function readCombinedWebExport(folder) {
   try {
-    if (!(await lstat(folder)).isDirectory()) return false;
+    if (!(await lstat(folder)).isDirectory()) return null;
     const manifest = join(folder, "browser-game.json");
-    if (!(await lstat(manifest)).isFile()) return false;
+    if (!(await lstat(manifest)).isFile()) return null;
     const metadata = JSON.parse(await readFile(manifest, "utf8"));
-    return (
-      metadata?.format === "krkrtools-web-export" &&
+    return metadata?.format === "krkrtools-web-export" &&
       metadata.layout === "combined"
-    );
+      ? metadata
+      : null;
   } catch (error) {
-    if (error.code === "ENOENT" || error instanceof SyntaxError) return false;
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
     throw error;
   }
+}
+
+export async function isCombinedWebExport(folder) {
+  return Boolean(await readCombinedWebExport(folder));
 }
 
 export async function publishWebExport({ staging, output, project, assets }) {

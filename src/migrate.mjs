@@ -1,12 +1,25 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WEB_EXPORT_VERSION } from "./constants.mjs";
-import { exists, isInside, listFiles, safeRelativePath } from "./files.mjs";
+import {
+  exists,
+  hashFile,
+  isInside,
+  listFiles,
+  safeRelativePath,
+} from "./files.mjs";
 import { generatedLauncherSource } from "./web/launcher.mjs";
 import { adaptKagMessageText } from "./web/message-layer.mjs";
 import { readKag3Source } from "./web/kag3-source.mjs";
+import { upgradeSharedData } from "./web/migrate-shared.mjs";
+import {
+  assetRevision,
+  browserVariantPath,
+  BROWSER_VARIANT_DIR,
+  SHARED_DATA_ROOT,
+} from "./web/shared-data.mjs";
 import {
   convertTextFiles,
   textConversionReport,
@@ -17,7 +30,7 @@ export const MIGRATION_STEPS = [
   {
     version: WEB_EXPORT_VERSION,
     description:
-      "Refreshes text encoding, KAG glyph baselines, and native dialogue, speaker name and history overlays.",
+      "Consolidates unpacked combined exports and refreshes text encoding and KAG overlays.",
   },
 ];
 
@@ -85,23 +98,21 @@ async function refreshKagCompatibility(
   metadata,
   manifest,
   entries,
+  saveAsset,
+  sharedData,
 ) {
   const script = entries.get("_krkrtools/kag3.tjs");
   if (!script || !Array.isArray(metadata.runtime?.files) || !metadata.projectId)
     return;
   await requireInside(webDir, join(webDir, "lib"));
-  await requireInside(gameRoot, join(gameRoot, script.path));
+  const scriptPath = join(gameRoot, script.browserPath ?? script.path);
+  await requireInside(gameRoot, scriptPath);
   const compatBytes = await readKag3Source();
-  await replaceManifestAsset(
-    join(gameRoot, script.path),
-    compatBytes,
-    manifest,
-    script,
-  );
+  await saveAsset(scriptPath, compatBytes, script);
 
   for (const file of manifest.files) {
     if (basename(file.path).toLowerCase() !== "messagelayer.tjs") continue;
-    const path = join(gameRoot, file.path);
+    const path = join(gameRoot, file.browserPath ?? file.path);
     await requireInside(gameRoot, path);
     const adapted = adaptKagMessageText(await readFile(path));
     if (!adapted) continue;
@@ -117,7 +128,7 @@ async function refreshKagCompatibility(
       commitHook: adapted.commitHook,
       directHook: adapted.directHook,
     });
-    await replaceManifestAsset(path, adapted.data, manifest, file);
+    await saveAsset(path, adapted.data, file);
   }
 
   for (const name of ["kag3.mjs", "text-overlay.mjs", "kag3-bridge.mjs"]) {
@@ -138,10 +149,7 @@ async function refreshKagCompatibility(
   const runtimeHash = createHash("sha256")
     .update(JSON.stringify(metadata.runtime.files))
     .digest("hex");
-  const cacheRevision = createHash("sha256")
-    .update(JSON.stringify(manifest.files))
-    .digest("hex")
-    .slice(0, 24);
+  const cacheRevision = assetRevision(manifest.files);
   const launcher = generatedLauncherSource(
     metadata.projectId,
     runtimeHash,
@@ -150,6 +158,7 @@ async function refreshKagCompatibility(
     "kag3",
     metadata.conversion?.plugins?.flash ? metadata.data.root : null,
     cacheRevision,
+    sharedData,
   );
   await replaceExportFile(
     join(webDir, "lib/launch.mjs"),
@@ -169,7 +178,8 @@ export async function migrateWebExport({
 } = {}) {
   if (typeof exportDir !== "string" || !exportDir)
     throw new Error("--migrate needs an input path.");
-  const { webDir: exportRoot, gameDir } = await resolveExportTarget(exportDir);
+  const { webDir: exportRoot, gameDir: targetDir } =
+    await resolveExportTarget(exportDir);
   const webDir = await realpath(exportRoot);
   const metadata = JSON.parse(
     await readFile(join(webDir, "browser-game.json"), "utf8"),
@@ -184,25 +194,91 @@ export async function migrateWebExport({
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   if (!Array.isArray(manifest?.files))
     throw new Error("The asset manifest has no files array.");
+  const layoutUpgraded = await upgradeSharedData(
+    webDir,
+    metadata,
+    manifest,
+    replaceExportFile,
+  );
+  const sharedData =
+    manifest.root === SHARED_DATA_ROOT &&
+    metadata.layout === "combined" &&
+    metadata.data?.root === SHARED_DATA_ROOT &&
+    basename(webDir) === "web";
+  const gameDir = sharedData ? dirname(webDir) : targetDir;
   const rootPath =
     typeof manifest.root === "string" ? manifest.root.replace(/\/$/u, "") : "";
-  const gameRoot = join(webDir, manifestRelativePath(rootPath));
+  const gameRoot = sharedData
+    ? join(gameDir, "data")
+    : join(webDir, manifestRelativePath(rootPath));
   if (!(await exists(gameRoot)))
     throw new Error(`Game data folder is missing: ${manifest.root}`);
-  const canonicalGameRoot = await requireInside(webDir, gameRoot);
+  const canonicalGameRoot = await requireInside(
+    sharedData ? gameDir : webDir,
+    gameRoot,
+  );
   if (canonicalGameRoot !== gameRoot)
     throw new Error("Game data folder must not be a symbolic link.");
 
-  // Text pass: re-encode .txt assets in place. In a combined export the
-  // files are hard links into the source game folder, so replace each
-  // converted link with a real copy and leave the source untouched.
   const entries = new Map(
-    manifest.files.map((entry) => [manifestRelativePath(entry.path), entry]),
+    manifest.files.map((entry) => {
+      const path = manifestRelativePath(entry.path);
+      if (
+        entry.browserPath !== undefined &&
+        (!sharedData || entry.browserPath !== browserVariantPath(path))
+      )
+        throw new Error(`Invalid browser asset variant: ${entry.browserPath}`);
+      return [path, entry];
+    }),
   );
+  const unusedVariants = [];
+  const saveAsset = async (path, bytes, entry) => {
+    if (sharedData) {
+      const directory = join(gameRoot, BROWSER_VARIANT_DIR);
+      if ((await requireInside(gameRoot, directory)) !== directory)
+        throw new Error(
+          "The browser variant directory must not be a symbolic link.",
+        );
+      const variant = browserVariantPath(entry.path);
+      const original = join(gameRoot, entry.path);
+      if (entry.browserPath && (await exists(original))) {
+        await requireInside(gameRoot, original);
+        const native = await hashFile(original);
+        if (
+          native.sha256 === createHash("sha256").update(bytes).digest("hex")
+        ) {
+          unusedVariants.push(join(gameRoot, variant));
+          manifest.bytes += native.bytes - entry.bytes;
+          Object.assign(entry, native);
+          delete entry.browserPath;
+          return;
+        }
+      }
+      await replaceManifestAsset(
+        join(gameRoot, variant),
+        bytes,
+        manifest,
+        entry,
+      );
+      entry.browserPath = variant;
+    } else await replaceManifestAsset(path, bytes, manifest, entry);
+  };
   const txtFiles =
-    textEncoding === "preserve" ? [] : await collectTxtFiles(gameRoot);
+    textEncoding === "preserve"
+      ? []
+      : sharedData
+        ? manifest.files
+            .filter((file) => /\.txt$/iu.test(file.path))
+            .map((file) => ({
+              path: file.path,
+              full: join(gameRoot, file.browserPath ?? file.path),
+            }))
+        : await collectTxtFiles(gameRoot);
   let textConversion;
   if (txtFiles.length) {
+    if (sharedData) {
+      for (const { full } of txtFiles) await requireInside(gameRoot, full);
+    }
     const txtEntries = new Map(
       txtFiles.map((file) => [file.full, entries.get(file.path)]),
     );
@@ -212,14 +288,7 @@ export async function migrateWebExport({
       {
         chooseEncoding,
         write,
-        save: async (path, bytes) => {
-          await replaceManifestAsset(
-            path,
-            bytes,
-            manifest,
-            txtEntries.get(path),
-          );
-        },
+        save: (path, bytes) => saveAsset(path, bytes, txtEntries.get(path)),
       },
     );
   }
@@ -231,6 +300,8 @@ export async function migrateWebExport({
       metadata,
       manifest,
       entries,
+      saveAsset,
+      sharedData,
     );
   }
 
@@ -245,10 +316,12 @@ export async function migrateWebExport({
     });
 
   const migrated =
+    layoutUpgraded ||
     previousVersion !== version ||
     (textConversion ? textConversion.converted > 0 : false);
 
   if (migrated) {
+    if (sharedData) manifest.revision = assetRevision(manifest.files);
     const updated = { ...metadata, exportVersion: version };
     await replaceExportFile(
       manifestPath,
@@ -258,6 +331,7 @@ export async function migrateWebExport({
       join(webDir, "browser-game.json"),
       Buffer.from(`${JSON.stringify(updated, null, 2)}\n`),
     );
+    for (const path of unusedVariants) await rm(path, { force: true });
   }
   return {
     outputDir: webDir,
@@ -265,6 +339,7 @@ export async function migrateWebExport({
     previousVersion,
     version,
     migrated,
+    layoutUpgraded,
     textConversion: textConversion
       ? {
           ...textConversion,

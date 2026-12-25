@@ -91,12 +91,10 @@ krkrtools serve "/path/to/Game"
 This adds a `web/` folder. The desktop EXE and the browser both use the
 existing game folder.
 
-For a desktop executable that permits unpacked assets, krkrtools can extract
-the complete original archive set into `data/` and share unmodified assets
-with the browser export. The original archives are removed after both
-versions have been published. Games that enforce XP3 loading, executables
-whose setting cannot be verified, and games whose original data cannot be
-laid out in `data/` keep their XP3 files in a combined export.
+When archives are replaced with loose files, both versions load game assets
+from `data/`. The desktop keeps the original scripts and text at their
+original paths. Browser specific versions, including decoded scripts and
+converted text, live in `data/_krkrtools-web/`.
 
 ### Migrate an existing web export
 

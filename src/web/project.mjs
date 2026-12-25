@@ -10,7 +10,11 @@ import {
 import { readXp3 } from "../archive/xp3.mjs";
 import { classifyGame } from "../inspect/classify.mjs";
 import { reviewArchiveOrder, selectArchives } from "./archives.mjs";
-import { desktopAllowsLooseAssets, isCombinedWebExport } from "./layout.mjs";
+import {
+  inspectLooseAssetAllowance,
+  readCombinedWebExport,
+} from "./layout.mjs";
+import { BROWSER_VARIANT_DIR, SHARED_DATA_ROOT } from "./shared-data.mjs";
 
 export const IGNORED_ROOTS = new Set([
   ".git",
@@ -39,6 +43,7 @@ export async function planWebExport(
     compatibility,
     maxBytes,
     chooseArchiveOrder,
+    chooseRemoveArchives,
   },
 ) {
   const automaticLookup = archiveLookup === "auto";
@@ -75,42 +80,104 @@ export async function planWebExport(
       "--game-id must contain 1–64 ASCII letters, digits, hyphens or underscores.",
     );
   const saveStorage = `file://./persist/krkrtools/${id}`;
-  const hasCombinedExport =
-    separate && (await isCombinedWebExport(combinedPath));
-  const allFiles = await listFiles(source, source, {
-    skipRootEntry: (name) =>
-      name.startsWith(".web.tmp-") ||
-      (hasCombinedExport && name === "web") ||
-      (!separate && name.toLowerCase() === "web"),
-  });
+  const combinedExport = separate
+    ? await readCombinedWebExport(combinedPath)
+    : null;
+  const sharedData = combinedExport?.data?.root === SHARED_DATA_ROOT;
+  const allFiles = (
+    await listFiles(source, source, {
+      skipRootEntry: (name) =>
+        name.startsWith(".web.tmp-") ||
+        (combinedExport && name === "web") ||
+        (!separate && name.toLowerCase() === "web"),
+    })
+  ).filter(
+    ({ path }) =>
+      !sharedData ||
+      (path !== "data/krkrz_files.json" &&
+        !path.startsWith(`data/${BROWSER_VARIANT_DIR}/`)),
+  );
   const archiveFiles = allFiles.filter((file) => /\.xp3$/iu.test(file.path));
-  const selection =
-    chooseArchiveOrder && archiveFiles.length > 1
-      ? await reviewArchiveOrder(archiveFiles, chooseArchiveOrder)
-      : selectArchives(archiveFiles);
-  // A combined export can always retain the existing desktop archives.
-  // Replace them only when the desktop executable allows a loose data/
-  // project and the entire original archive set can be represented there.
-  // The order chosen in the prompt can differ from the desktop game's.
-  const canReplaceArchiveSet =
-    !separate &&
-    selection.mode === "automatic" &&
-    selection.files.some((file) => pathKey(file.path) === "data.xp3") &&
-    selection.files.every((file) => !file.path.includes("/")) &&
-    !combinedEntries.some((name) => name.toLowerCase() === "data") &&
-    !selection.files.some((archive) =>
-      allFiles.some(
-        (file) => pathKey(file.path) === pathKey(`${archive.path}.sig`),
-      ),
+  // The deterministic order, used to tell whether the user kept it.
+  let automaticOrder = null;
+  try {
+    automaticOrder = selectArchives(archiveFiles).files.map(
+      (file) => file.path,
     );
-  const desktopCanUseLooseFiles =
-    canReplaceArchiveSet &&
-    (await desktopAllowsLooseAssets(
-      allFiles.filter(
-        (file) => !IGNORED_ROOTS.has(file.path.split("/")[0].toLowerCase()),
-      ),
-    ));
-  const desktopArchiveCandidates = desktopCanUseLooseFiles
+  } catch {
+    automaticOrder = null;
+  }
+  const interactive = typeof chooseArchiveOrder === "function";
+  let selection;
+  let orderUnchanged = true;
+  if (interactive) {
+    // Every interactive export asks for confirmation on the extraction.
+    // The user may re-order the archives; any change marks the selection
+    // as interactive and disqualifies archive replacement.
+    const reviewed = await reviewArchiveOrder(
+      archiveFiles,
+      chooseArchiveOrder,
+      automaticOrder ?? undefined,
+    );
+    orderUnchanged =
+      automaticOrder !== null &&
+      reviewed.files.length === automaticOrder.length &&
+      reviewed.files.every(
+        (file, index) => pathKey(file.path) === pathKey(automaticOrder[index]),
+      );
+    selection = {
+      files: reviewed.files,
+      patches: reviewed.patches,
+      mode: orderUnchanged ? "automatic" : "interactive",
+    };
+  } else {
+    selection = selectArchives(archiveFiles);
+  }
+  const looseAssets = await inspectLooseAssetAllowance(
+    allFiles.filter(
+      (file) => !IGNORED_ROOTS.has(file.path.split("/")[0].toLowerCase()),
+    ),
+  );
+  // A combined export can always retain the existing desktop archives.
+  // They are replaced by a loose data/ folder only when the desktop
+  // executable allows unpacked assets, the whole original archive set can
+  // be laid out in data/, the order stayed the automatic one, and the
+  // user explicitly agreed to the removal.
+  const sigArchive = selection.files.find((archive) =>
+    allFiles.some(
+      (file) => pathKey(file.path) === pathKey(`${archive.path}.sig`),
+    ),
+  );
+  let removeArchives = false;
+  let removalKeptReason;
+  if (separate) {
+    removalKeptReason = "standalone export";
+  } else if (selection.files.length === 0) {
+    removalKeptReason = "no archives in the game";
+  } else if (!orderUnchanged) {
+    removalKeptReason =
+      "the reviewed order differs from the automatic selection";
+  } else if (!looseAssets.allowed) {
+    removalKeptReason = looseAssets.detail;
+  } else if (
+    !selection.files.some((file) => pathKey(file.path) === "data.xp3")
+  ) {
+    removalKeptReason = "no root data.xp3 in the game";
+  } else if (selection.files.some((file) => file.path.includes("/"))) {
+    removalKeptReason = "archives nested below the game folder root";
+  } else if (combinedEntries.some((name) => name.toLowerCase() === "data")) {
+    removalKeptReason = "a data/ folder already exists";
+  } else if (sigArchive) {
+    removalKeptReason = `${sigArchive.path}.sig sibling`;
+  } else if (typeof chooseRemoveArchives !== "function") {
+    removalKeptReason = "non-interactive runs keep the archives";
+  } else {
+    removeArchives = await chooseRemoveArchives({
+      archives: selection.files.map((file) => file.path),
+    });
+    if (!removeArchives) removalKeptReason = "the user kept the archives";
+  }
+  const desktopArchiveCandidates = removeArchives
     ? await Promise.all(
         selection.files.map(async (file) => ({
           ...file,
@@ -177,6 +244,8 @@ export async function planWebExport(
     expandedBytes,
     launchArgs,
     desktopArchiveCandidates,
+    looseAssets,
+    removalKeptReason,
     automaticLookup,
   };
 }

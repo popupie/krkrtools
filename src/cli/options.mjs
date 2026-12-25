@@ -32,8 +32,8 @@ Unpack options:
 
 Web options:
   -s, --separate <true|false> Create a standalone export (default: true).
-                              Use false to create web/ inside the game folder.
-                              Keeps required XP3 archives and unpacks eligible ones into data/.
+                              Use false to create web/ inside the game folder and
+                              offer to replace eligible archives with a loose data/.
   -r, --runtime <folder>      Use a local runtime first.
   --cache-dir <folder>        Runtime cache (default: ~/.cache/krkrtools, or XDG_CACHE_HOME).
   --ruffle <folder>           Use local Ruffle files for Flash (otherwise cached on demand).

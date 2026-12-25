@@ -4,14 +4,14 @@ import { asciiLower, copyAndHash, hashFile, pathKey } from "../files.mjs";
 import { extractXp3To } from "../archive/xp3.mjs";
 import { IGNORED_EXTENSIONS } from "./project.mjs";
 
-export function createAssetInstaller(payload) {
+export function createAssetInstaller(payload, { beforeReplace } = {}) {
   const manifestEntries = new Map();
   const directories = new Set();
   const install = async (
     path,
     full,
     origin,
-    { allowOverride = false, allowIdentical = false, linkSource = false } = {},
+    { allowOverride = false, allowIdentical = false } = {},
   ) => {
     const physical = asciiLower(path);
     const key = pathKey(physical);
@@ -44,8 +44,11 @@ export function createAssetInstaller(payload) {
       directories.add(parent);
     }
     const target = join(payload, physical);
-    if (previous) await rm(target);
-    const hash = await copyAndHash(full, target, { linkSource });
+    if (previous) {
+      await beforeReplace?.(previous, target);
+      await rm(target, { force: true });
+    }
+    const hash = await copyAndHash(full, target);
     manifestEntries.set(key, { path: physical, source: origin, ...hash });
   };
   return { manifestEntries, install };

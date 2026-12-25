@@ -10,6 +10,7 @@ import {
   patchFlashVideoFactory,
 } from "../plugins/flash/runtime.mjs";
 import { generatedLauncherSource, scriptJson } from "./launcher.mjs";
+import { SHARED_DATA_ROOT } from "./shared-data.mjs";
 
 function scriptTags(html) {
   return [...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/giu)].map(
@@ -41,23 +42,48 @@ function encodeLooseAssetUrl(raw) {
   );
 }
 
-function patchLooseAssetUrlFetch(source) {
+function resolveSharedAssetUrl(url) {
+  const variants = globalThis.krkrtoolsAssetVariants;
+  if (!variants?.size) return url;
+  const base = new URL(KRKRZ_WEB_DEFAULT_WEBBASE, document.baseURI);
+  const request = new URL(url, document.baseURI);
+  if (
+    request.origin !== base.origin ||
+    !request.pathname.startsWith(base.pathname)
+  )
+    return url;
+  const path = decodeURIComponent(request.pathname.slice(base.pathname.length));
+  const variant = variants.get(path);
+  return variant ? new URL(variant, base).href : url;
+}
+
+export function patchLooseAssetUrlFetch(source, sharedData) {
   const helper = `function krkrzEncodeLooseAssetUrl(raw){var value=String(raw),scheme=value.indexOf("://"),slash=scheme<0?0:value.indexOf("/",scheme+3);if(slash<0)return value;var rest=value.slice(slash),query=rest.search(/[?#]/),path=query<0?rest:rest.slice(0,query),suffix=query<0?"":rest.slice(query);return value.slice(0,slash)+path.split("/").map(encodeURIComponent).join("/")+suffix;}`;
-  if (source.includes("function krkrzEncodeLooseAssetUrl")) return source;
-  const fetchNeedle = "var url=UTF8ToString(curl);";
-  if (!source.includes(fetchNeedle)) return source;
-  let patched = source.replace(
-    fetchNeedle,
-    "var url=krkrzEncodeLooseAssetUrl(UTF8ToString(curl));",
-  );
-  if (patched === source) return source;
-  const prefetchNeedle = "var url=webbase+list[idx++];";
-  if (patched.includes(prefetchNeedle))
-    patched = patched.replace(
-      prefetchNeedle,
-      "var url=krkrzEncodeLooseAssetUrl(webbase+list[idx++]);",
+  const fetch = "UTF8ToString(curl)";
+  const prefetch = "webbase+list[idx++]";
+  let patched = source;
+  if (!source.includes("function krkrzEncodeLooseAssetUrl")) {
+    if (!source.includes(`var url=${fetch};`) && !sharedData) return source;
+    for (const expression of [fetch, prefetch]) {
+      patched = patched.replace(
+        `var url=${expression};`,
+        `var url=krkrzEncodeLooseAssetUrl(${expression});`,
+      );
+    }
+    patched = `${helper}${patched}`;
+  }
+  if (!sharedData) return patched;
+  if (!patched.includes(`var url=krkrzEncodeLooseAssetUrl(${fetch});`))
+    throw new Error(
+      "Runtime lacks the loose-file fetch hook required for shared data/.",
     );
-  return `${helper}${patched}`;
+  for (const expression of [fetch, prefetch]) {
+    patched = patched.replace(
+      `var url=krkrzEncodeLooseAssetUrl(${expression});`,
+      `var url=resolveSharedAssetUrl(krkrzEncodeLooseAssetUrl(${expression}));`,
+    );
+  }
+  return `${resolveSharedAssetUrl.toString()}\n${patched}`;
 }
 
 async function validateRuntime(runtimeDir, resourcesDir, compatibility) {
@@ -190,6 +216,7 @@ export async function installBrowserRuntime({
   encoding,
 }) {
   const { runtime, managedRuntimeFiles, flash } = browserRuntime;
+  const sharedData = gameRoot === SHARED_DATA_ROOT;
   let flashPatch = null;
   const runtimeFiles = (await listFiles(runtime.root)).filter(
     (file) =>
@@ -206,7 +233,10 @@ export async function installBrowserRuntime({
     const target = join(staging, file.path);
     let original = await copyAndHash(file.full, target);
     if (file.path === "krkrz.js") {
-      const patched = patchLooseAssetUrlFetch(await readFile(target, "utf8"));
+      const patched = patchLooseAssetUrlFetch(
+        await readFile(target, "utf8"),
+        sharedData,
+      );
       await writeFile(target, patched);
       original = {
         bytes: Buffer.byteLength(patched),
@@ -283,8 +313,9 @@ export async function installBrowserRuntime({
       runtime.jspi,
       launchArgs,
       compatibility,
-      flash ? `${gameRoot}/` : null,
+      flash ? gameRoot : null,
       revision,
+      sharedData,
     ),
   );
   // Target the runtime's IDBFS mount explicitly. Some older web builds treat
@@ -308,7 +339,7 @@ export async function installBrowserRuntime({
       "var KRKRZ_WEB_DATA_XP3 = false;",
       "var KRKRZ_WEB_DATA_PRELOAD = false;",
       'var KRKRZ_WEB_RESOURCE_BASE = "resource/";',
-      `var KRKRZ_WEB_DEFAULT_WEBBASE = ${scriptJson(`${gameRoot}/`)};`,
+      `var KRKRZ_WEB_DEFAULT_WEBBASE = ${scriptJson(gameRoot)};`,
       `var KRKRZ_WEB_DEFAULT_ARGS = ${scriptJson(defaultArgs.join(" "))};`,
       "",
     ].join("\n"),

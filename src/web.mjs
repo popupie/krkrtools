@@ -28,6 +28,7 @@ export async function convertToWeb(
     onRuntimeProgress,
     resourcesDir,
     chooseArchiveOrder,
+    chooseRemoveArchives,
     encoding = "Shift_JIS",
     gameId,
     entry = "startup.tjs",
@@ -79,8 +80,18 @@ export async function convertToWeb(
     compatibility,
     maxBytes,
     chooseArchiveOrder,
+    chooseRemoveArchives,
   });
-  const { source, destination, id, saveStorage, plan, launchArgs } = project;
+  const {
+    source,
+    destination,
+    id,
+    saveStorage,
+    plan,
+    launchArgs,
+    looseAssets,
+    removalKeptReason,
+  } = project;
   ({ compatibility, archiveLookup } = plan);
   const { output, staging } = await newStaging(
     destination,
@@ -92,7 +103,6 @@ export async function convertToWeb(
       staging,
       project,
       entry,
-      separate,
       maxBytes,
       onProgress,
     });
@@ -172,6 +182,13 @@ export async function convertToWeb(
       revision,
       runtime: resolvedRuntime,
       plan,
+      looseAssets,
+      removalKeptReason:
+        removalKeptReason ??
+        (assets.desktopData
+          ? undefined
+          : "the extracted files could not be used as desktop data/"),
+      archivesReplaced: Boolean(assets.desktopData),
       ...(textConversion
         ? {
             textConversion: {

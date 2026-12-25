@@ -163,33 +163,8 @@ export async function hashFile(path) {
   return { bytes, sha256: hash.digest("hex") };
 }
 
-export async function copyAndHash(source, target, { linkSource = false } = {}) {
+export async function copyAndHash(source, target) {
   await mkdir(dirname(target), { recursive: true });
-  if (linkSource) {
-    let linked = false;
-    try {
-      await link(source, target);
-      linked = true;
-    } catch (error) {
-      if (
-        ![
-          "EACCES",
-          "EMLINK",
-          "ENOSYS",
-          "ENOTSUP",
-          "EOPNOTSUPP",
-          "EPERM",
-          "EXDEV",
-        ].includes(error.code)
-      )
-        throw error;
-    }
-    if (linked) {
-      if (!(await lstat(target)).isFile())
-        throw new Error(`Not a regular file: ${source}`);
-      return hashFile(target);
-    }
-  }
   const hash = createHash("sha256");
   let size = 0;
   const meter = new Transform({

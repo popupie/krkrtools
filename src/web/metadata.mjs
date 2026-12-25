@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { WEB_EXPORT_VERSION } from "../constants.mjs";
 import { asciiLower } from "../files.mjs";
+import { SHARED_DATA_ROOT } from "./shared-data.mjs";
 import {
   textConversionReport,
   writeTextEncodingReport,
@@ -51,7 +52,7 @@ export async function writeExportMetadata({
     data: {
       delivery: "files",
       manifest: "asset_manifest.json",
-      root: `${gameRoot}/`,
+      root: gameRoot,
       entry: launchEntry,
       originalEntry: asciiLower(entry),
       archives: plan.archives,
@@ -105,6 +106,11 @@ export async function writeExportMetadata({
       separate
         ? "Prepared by krkrtools. Serve this folder with krkrtools serve (COOP/COEP required)."
         : "Prepared by krkrtools. Serve the game folder with krkrtools serve (COOP/COEP required).",
+      ...(gameRoot === SHARED_DATA_ROOT
+        ? [
+            "Keep web/ and data/ together. For a static host or another player, serve the game folder and open web/index.html.",
+          ]
+        : []),
       "Game resources load individually. Native plugins and archive-qualified scripts need compatible adaptations.",
       "Saves use the supplied runtime's IDBFS implementation and belong to this browser origin and game ID.",
       compatibility === "kag3"
