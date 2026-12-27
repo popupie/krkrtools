@@ -23,6 +23,10 @@ function checksumError(entry) {
   );
 }
 
+function hasMissingChecksum(entry) {
+  return entry.flags === 0 && entry.adler32 === 0;
+}
+
 // KiriKiri's example xp3enc/xp3dec filter XORs decompressed bytes with the
 // low byte of the original Adler-32. Try it only after plain validation fails.
 function filterKey(entry) {
@@ -49,7 +53,7 @@ async function decodeExtractedFile(handle, entry) {
   if (checksum !== entry.adler32) throw checksumError(entry);
 }
 
-// Checksum-verified metadata scripts for inspection.
+// Read bounded metadata scripts for inspection.
 export async function readXp3Entry(
   archive,
   entry,
@@ -89,7 +93,7 @@ export async function readXp3Entry(
     }
     const bytes = Buffer.concat(parts, total);
     if (total !== entry.size) throw checksumError(entry);
-    if (adler32(bytes) !== entry.adler32) {
+    if (!hasMissingChecksum(entry) && adler32(bytes) !== entry.adler32) {
       const key = filterKey(entry);
       if (!key) throw checksumError(entry);
       xorBytes(bytes, key);
@@ -104,7 +108,7 @@ export async function readXp3Entry(
 export async function extractXp3To(
   archive,
   root,
-  { maxBytes = DEFAULT_MAX_BYTES, onProgress } = {},
+  { maxBytes = DEFAULT_MAX_BYTES, onProgress, confirmChecksumMismatch } = {},
 ) {
   if (archive.bytes > maxBytes)
     throw new Error(
@@ -119,6 +123,7 @@ export async function extractXp3To(
   const filters = [];
   for (let i = 0; i < archive.entries.length; i++) {
     const entry = archive.entries[i];
+    const skipChecksum = hasMissingChecksum(entry);
     const target = join(root, ...paths[i].extracted.split("/"));
     await mkdir(dirname(target), { recursive: true });
     const output = await open(target, "wx+");
@@ -142,7 +147,7 @@ export async function extractXp3To(
                   `Segment expands beyond declared size: ${entry.path}`,
                 ),
               );
-            checksum = adler32(bytes, checksum);
+            if (!skipChecksum) checksum = adler32(bytes, checksum);
             callback(null, bytes);
           },
         });
@@ -166,13 +171,22 @@ export async function extractXp3To(
           throw new Error(`Segment size mismatch: ${entry.path}`);
       }
       if (written !== entry.size) throw checksumError(entry);
-      if (checksum !== entry.adler32) {
-        await decodeExtractedFile(output, entry);
-        let filter = filters.find((filter) => filter.id === "xor-adler32");
-        if (!filter)
-          filters.push((filter = { id: "xor-adler32", files: 0, bytes: 0 }));
-        filter.files++;
-        filter.bytes += entry.size;
+      if (!skipChecksum && checksum !== entry.adler32) {
+        if (entry.flags === 0) {
+          const accepted = await confirmChecksumMismatch?.({
+            archive: archive.path,
+            path: entry.path,
+          });
+          if (accepted !== true)
+            throw new Error(`XP3 checksum mismatch for ${entry.path}.`);
+        } else {
+          await decodeExtractedFile(output, entry);
+          let filter = filters.find((filter) => filter.id === "xor-adler32");
+          if (!filter)
+            filters.push((filter = { id: "xor-adler32", files: 0, bytes: 0 }));
+          filter.files++;
+          filter.bytes += entry.size;
+        }
       }
     } finally {
       await output.close();

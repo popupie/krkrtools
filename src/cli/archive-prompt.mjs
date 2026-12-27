@@ -1,7 +1,36 @@
 import { createInterface } from "node:readline";
+import { basename } from "node:path";
 
 const isInteractive = () =>
   process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY;
+
+export function createChecksumMismatchChooser(write) {
+  if (!isInteractive()) return undefined;
+
+  return async ({ archive, path }) => {
+    const prompt = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+      prompt: "Keep this file and continue? [y/N] ",
+    });
+    prompt.once("SIGINT", () => prompt.close());
+    try {
+      write(
+        `Adler-32 mismatch for ${JSON.stringify(path)} in ${JSON.stringify(basename(archive))}.\n`,
+      );
+      prompt.prompt();
+      for await (const line of prompt) {
+        const answer = line.trim().toLowerCase();
+        if (answer === "y" || answer === "yes") return true;
+        if (answer === "" || answer === "n" || answer === "no") return false;
+        prompt.prompt();
+      }
+      return false;
+    } finally {
+      prompt.close();
+    }
+  };
+}
 
 // Show the extraction plan and ask for confirmation before anything is
 // extracted. With more than one archive, the user can also re-order them;

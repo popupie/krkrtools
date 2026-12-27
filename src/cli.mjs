@@ -16,6 +16,7 @@ import {
   createEncodingChooser,
   textConversionSummary,
 } from "./cli/encoding-prompt.mjs";
+import { createChecksumMismatchChooser } from "./cli/archive-prompt.mjs";
 import { runWebCommand } from "./cli/web-command.mjs";
 
 export { HELP } from "./cli/options.mjs";
@@ -72,6 +73,7 @@ export async function runCli(
       "out",
     );
     const result = await unpackPath(input, output, {
+      confirmChecksumMismatch: createChecksumMismatchChooser(write),
       maxBytes: limit(options["max-bytes"]),
       textEncoding: options["text-encoding"],
       textSource: options["text-source"],

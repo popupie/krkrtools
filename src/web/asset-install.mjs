@@ -59,6 +59,7 @@ export async function installArchiveAssets({
   project,
   maxBytes,
   onProgress,
+  confirmChecksumMismatch,
   manifestEntries,
   install,
   nativePlugins,
@@ -77,6 +78,7 @@ export async function installArchiveAssets({
     const extraction = await extractXp3To(archive, extracted, {
       maxBytes,
       onProgress,
+      confirmChecksumMismatch,
     });
     if (extraction.filters.length)
       archiveFilters.push({

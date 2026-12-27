@@ -2,6 +2,7 @@ import { convertToWeb } from "../web.mjs";
 import { migrateWebExport } from "../migrate.mjs";
 import {
   createArchiveOrderChooser,
+  createChecksumMismatchChooser,
   createRemoveArchivesChooser,
 } from "./archive-prompt.mjs";
 import { inputWithOverride, limit } from "./options.mjs";
@@ -46,6 +47,7 @@ export async function runWebCommand(positional, options, { choose, write }) {
     offline: Boolean(options.offline),
     chooseArchiveOrder: createArchiveOrderChooser(write),
     chooseRemoveArchives: createRemoveArchivesChooser(write),
+    confirmChecksumMismatch: createChecksumMismatchChooser(write),
     chooseEncoding: choose,
     textEncoding: options["text-encoding"],
     textSource: options["text-source"],

@@ -29,6 +29,7 @@ export async function convertToWeb(
     resourcesDir,
     chooseArchiveOrder,
     chooseRemoveArchives,
+    confirmChecksumMismatch,
     encoding = "Shift_JIS",
     gameId,
     entry = "startup.tjs",
@@ -105,6 +106,7 @@ export async function convertToWeb(
       entry,
       maxBytes,
       onProgress,
+      confirmChecksumMismatch,
     });
     plan.archiveFilters = assets.archiveFilters;
     const pluginReport = await inspectGameAssets(assets);

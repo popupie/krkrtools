@@ -58,6 +58,7 @@ export async function prepareGameAssets({
   entry,
   maxBytes,
   onProgress,
+  confirmChecksumMismatch,
 }) {
   const { allFiles, parsed, desktopArchiveCandidates, loose } = project;
   let { expandedBytes } = project;
@@ -95,6 +96,7 @@ export async function prepareGameAssets({
       project,
       maxBytes,
       onProgress,
+      confirmChecksumMismatch,
       manifestEntries,
       install,
       nativePlugins,
