@@ -11,6 +11,10 @@ if(typeof Window.setLayerPos == "undefined") Window.setLayerPos = function(left,
     this.layerLeft=int(left);this.layerTop=int(top);
   } else throw new Exception("krkrtools: setLayerPos requires native viewport offsets or legacy layer offsets in this runtime");
 };
+// KAG's Windows-only display-menu code reads this enum even when no display
+// menu is exposed. An empty enum makes its switch a harmless no-op.
+if(typeof global.Window.PassThroughDrawDevice == "undefined")
+  global.Window.PassThroughDrawDevice = %[];
 // Some web builds enumerate their fonts but return zero-width glyphs through
 // the legacy FreeType path. Use glyphware only when that path is broken.
 var krkrtoolsFontProbe = new Font();
@@ -27,16 +31,37 @@ if(krkrtoolsFontProbe.getTextWidth("Hello") <= 0) {
 invalidate krkrtoolsFontProbe;
 if(typeof Debug.console == "undefined") Debug.console = %["visible" => false];
 if(typeof Debug.controller == "undefined") Debug.controller = %["visible" => false];
+// Some KAG scripts check the getSample plugin's capability flag on every
+// voice timer tick. Native setDefaultAheads can exist without that flag.
+// Let those scripts use their fallback while preserving a native flag.
+if(typeof WaveSoundBuffer.enableGetSample == "undefined")
+  WaveSoundBuffer.enableGetSample = false;
 // An absent registry value is represented by void in the native API. Browsers
 // have no Windows registry; allow the game's ordinary missing-value branch.
 if(typeof System.readRegValue == "undefined") System.readRegValue = function(name) { return void; };
-  class KrkrtoolsMenuItem {
+// Browser runtimes show a modal message box that can never be dismissed from a
+// headless or scripted context. Route inform through the log so the startup
+// chain is never suspended by a message box; the game still advances.
+if(typeof System.inform != "undefined") {
+  System.inform = function(msg) {
+    try { Debug.notice("System.inform: " + string(msg)); } catch(e) {}
+    return 0;
+  };
+}
+  // Always declare the fallback MenuItem class as a real `MenuItem` (class name
+  // and constructor name both `MenuItem`) so subclasses that do
+  // `class KAGMenuItem extends MenuItem` can call `super.MenuItem(...)`. It is
+  // assigned to `global.MenuItem` only when the runtime has no native MenuItem,
+  // so the native path is never clobbered. The root menu object is always built
+  // from this fallback so the game's menu code runs even when the native menu
+  // bar is not exposed.
+  global.krkrtoolsNeedsMenus = typeof global.MenuItem == "undefined";
+  class MenuItem {
     var window, parent, children, caption = "", visible = true, enabled = true;
     var group = 0, radio = false, shortcut = "", _checked = false;
     function MenuItem(owner, text = "") {
       window = owner; caption = text; children = []; parent = null;
     }
-    function KrkrtoolsMenuItem(owner, text = "") { MenuItem(owner, text); }
     function add(item) { insert(item, children.count); }
     function insert(item, position) {
       if(item.parent !== null) item.parent.remove(item);
@@ -69,8 +94,20 @@ if(typeof System.readRegValue == "undefined") System.readRegValue = function(nam
       children.clear(); window = null; parent = null;
     }
   }
-global.krkrtoolsNeedsMenus = typeof global.MenuItem == "undefined";
-if(global.krkrtoolsNeedsMenus) global.MenuItem = KrkrtoolsMenuItem;
+  global.krkrtoolsFallbackMenuItem = MenuItem;
+  if(global.krkrtoolsNeedsMenus) global.MenuItem = MenuItem;
+  // WindowEx exposes this Windows system-menu array on native builds. The
+  // browser player has no title-bar system menu, but some KAG versions assign
+  // the array while constructing their menu-bar hide controls. Keep a global
+  // sink so that legacy bare-member assignment does not abort startup.
+  if(typeof global.exSystemMenu == "undefined") global.exSystemMenu = [];
+  // The native menu bar is not exposed by this runtime. Give the game a root
+  // menu object through the global namespace so the bare `menu` identifier
+  // resolves (after this.menu, an instance member that this runtime does not
+  // provide) even when the game's own createMenus runs. An instance `menu`
+  // member, when present, still wins, so the native path is never clobbered.
+  if(typeof global.menu == "undefined")
+    global.menu = new MenuItem(global, "");
 Scripts.execStorage("_krkrtools/plugins.tjs");
   global.krkrtoolsExecStorage = Scripts.execStorage;
   Scripts.execStorage = function(name) {
@@ -129,10 +166,19 @@ Scripts.execStorage("_krkrtools/plugins.tjs");
         if(!result) this.krkrtoolsText = (typeof this.krkrtoolsText == "undefined" ? "" : this.krkrtoolsText) + "\n";
         return result;
       };
+      if(typeof MessageLayer.processName != "undefined") {
+        global.krkrtoolsProcessName = MessageLayer.processName;
+        MessageLayer.processName = function(name = "") {
+          var result = (global.krkrtoolsProcessName incontextof this)(...);
+          this.krkrtoolsSpeaker = string(name);
+          return result;
+        };
+      }
       global.krkrtoolsAssignMessage = MessageLayer.internalAssign;
       MessageLayer.internalAssign = function(src) {
         var result = (global.krkrtoolsAssignMessage incontextof this)(...);
         this.krkrtoolsText = typeof src.krkrtoolsText == "undefined" ? "" : src.krkrtoolsText;
+        this.krkrtoolsSpeaker = typeof src.krkrtoolsSpeaker == "String" ? src.krkrtoolsSpeaker : "";
         this.krkrtoolsLine = [];
         this.krkrtoolsRuns = [];
         if(typeof src.krkrtoolsLine != "undefined") this.krkrtoolsLine.assign(src.krkrtoolsLine);
@@ -144,26 +190,45 @@ Scripts.execStorage("_krkrtools/plugins.tjs");
       MessageLayer.store = function() {
         var result = (global.krkrtoolsStoreMessage incontextof this)(...);
         result.krkrtoolsText = typeof this.krkrtoolsText == "undefined" ? "" : this.krkrtoolsText;
+        if(typeof this.krkrtoolsSpeaker == "String") result.krkrtoolsSpeaker = this.krkrtoolsSpeaker;
         return result;
       };
       global.krkrtoolsRestoreMessage = MessageLayer.restore;
       MessageLayer.restore = function(data) {
+        this.krkrtoolsSpeaker = "";
         var result = (global.krkrtoolsRestoreMessage incontextof this)(...);
         this.krkrtoolsText = typeof data.krkrtoolsText == "undefined" ? "" : data.krkrtoolsText;
+        if(typeof data.krkrtoolsSpeaker == "String") this.krkrtoolsSpeaker = data.krkrtoolsSpeaker;
         this.krkrtoolsLine = [];
         this.krkrtoolsRuns = [];
         this.krkrtoolsLayoutFailed = this.krkrtoolsText != "";
         return result;
       };
     }
-    if(/menus\.tjs$/i.test(name) && typeof global.KAGWindow_createMenus != "undefined") {
+    // Wrap whichever script (re)defines KAGWindow_createMenus, not only the
+    // file that happens to be named Menus.tjs: Initialize.tjs loads Menus.tjs
+    // first and Override.tjs afterwards, and the later definition is the one
+    // that actually runs. Re-wrap whenever the global implementation changes.
+    var existingWrapper = (typeof global.krkrtoolsMenusWrapper != "undefined")
+      ? global.krkrtoolsMenusWrapper
+      : null;
+    if(typeof global.KAGWindow_createMenus != "undefined" &&
+       global.KAGWindow_createMenus !== existingWrapper) {
+      if(existingWrapper === null) {
+        existingWrapper = function() {
+          // The native menu bar is not exposed by this runtime. Give the window
+          // a root menu object model so the game's menu code can run and the
+          // browser UI can drive the same commands.
+          if(typeof this.menu == "undefined")
+            this.menu = new global.krkrtoolsFallbackMenuItem(this, "");
+          this.innerSunken = false; // Windows client-edge decoration has no browser equivalent.
+          this.showScrollBars = false; // The canvas is fitted by the HTML host.
+          (global.krkrtoolsCreateMenus incontextof this)();
+        };
+        global.krkrtoolsMenusWrapper = existingWrapper;
+      }
       global.krkrtoolsCreateMenus = global.KAGWindow_createMenus;
-      global.KAGWindow_createMenus = function() {
-        if(global.krkrtoolsNeedsMenus) this.menu = new global.MenuItem(this);
-        this.innerSunken = false; // Windows client-edge decoration has no browser equivalent.
-        this.showScrollBars = false; // The canvas is fitted by the HTML host.
-        (global.krkrtoolsCreateMenus incontextof this)();
-      };
+      global.KAGWindow_createMenus = existingWrapper;
     }
     return result;
   };

@@ -5,6 +5,7 @@ import { asciiLower, pathKey } from "../files.mjs";
 import { pluginTableSource } from "../plugins/catalog.mjs";
 import { MAX_SCRIPT_BYTES } from "./assets.mjs";
 import { readKag3Source } from "./kag3-source.mjs";
+import { kagArchivePathSource } from "./kag3-archive-paths.mjs";
 import { adaptFontLoader } from "./fontselect.mjs";
 import { adaptKagMessageText } from "./message-layer.mjs";
 import {
@@ -247,9 +248,18 @@ export async function installKagCompatibility({
   await installParticleSettings(staging, assets);
   const launchEntry = "_krkrtools/startup.tjs";
   const bootstrap = join(staging, "bootstrap.tjs");
+  const archivePaths = kagArchivePathSource(assets.manifestEntries.values());
+  const startup = [
+    `global.krkrtoolsFlashAvailable = ${Boolean(flash)};`,
+    `global.krkrtoolsSaveStorage = ${JSON.stringify(saveStorage)};`,
+    'Scripts.execStorage("_krkrtools/kag3.tjs");',
+    archivePaths.trimEnd(),
+    `Scripts.execStorage(${JSON.stringify(asciiLower(entry))});`,
+    "",
+  ].join("\n");
   await writeFile(
     bootstrap,
-    `global.krkrtoolsFlashAvailable = ${Boolean(flash)};\nglobal.krkrtoolsSaveStorage = ${JSON.stringify(saveStorage)};\nScripts.execStorage("_krkrtools/kag3.tjs");\nScripts.execStorage(${JSON.stringify(asciiLower(entry))});\n`,
+    archivePaths ? Buffer.from(`\ufeff${startup}`, "utf16le") : startup,
   );
   await install(launchEntry, bootstrap, "krkrtools:bootstrap");
   await rm(bootstrap);

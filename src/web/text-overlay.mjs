@@ -129,17 +129,22 @@ export function computeTextEntries({
     const runs = Array.isArray(layer.runs) ? layer.runs : [];
     if (runs.length) {
       for (const run of runs) {
+        const hasInkBounds =
+          !run.vertical &&
+          Number.isFinite(run.inkTop) &&
+          Number.isFinite(run.inkBottom) &&
+          run.inkBottom > run.inkTop;
+        const runTop = Number(run.top) + (hasInkBounds ? run.inkTop : 0);
+        const runHeight = hasInkBounds
+          ? run.inkBottom - run.inkTop
+          : Number(run.height);
+        const left = Number(layer.left) + Number(run.left);
+        const top = Number(layer.top) + runTop;
         const rect = computeTextRect({
           canvasRect,
           windowWidth,
           windowHeight,
-          layers: [
-            {
-              ...run,
-              left: Number(layer.left) + Number(run.left),
-              top: Number(layer.top) + Number(run.top),
-            },
-          ],
+          layers: [{ ...run, left, top, height: runHeight }],
         });
         if (!rect || !run.text) continue;
         // Preserve the original start if a glyph is partly outside the game
@@ -149,17 +154,20 @@ export function computeTextEntries({
         entries.push({
           text: run.text,
           rect: {
-            left:
-              canvasRect.left +
-              (Number(layer.left) + Number(run.left)) * scaleX,
-            top:
-              canvasRect.top + (Number(layer.top) + Number(run.top)) * scaleY,
+            left: canvasRect.left + left * scaleX,
+            top: canvasRect.top + top * scaleY,
             width: Number(run.width) * scaleX,
-            height: Number(run.height) * scaleY,
+            height: runHeight * scaleY,
           },
           style: {
             ...buildTextStyle({
-              layers: [{ ...run, align: -1, lineSize: run.fontSize }],
+              layers: [
+                {
+                  ...run,
+                  align: -1,
+                  lineSize: hasInkBounds ? runHeight : run.fontSize,
+                },
+              ],
               scale: scaleY,
             }),
             fontStyle: run.italic ? "italic" : "normal",
@@ -167,6 +175,7 @@ export function computeTextEntries({
             overflowWrap: "normal",
           },
           nativeLine: true,
+          ...(hasInkBounds ? { inkBounds: true } : {}),
         });
       }
       continue;
@@ -182,6 +191,7 @@ export function computeTextEntries({
         text: layer.text,
         rect,
         style: buildTextStyle({ layers: [layer], scale: rect.scale }),
+        ...(layer.inkBounds === true ? { inkBounds: true } : {}),
       });
   }
   return entries;
