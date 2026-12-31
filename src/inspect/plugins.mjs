@@ -183,11 +183,7 @@ export async function detectGamePlugins({
     scan,
     limits,
     warnings,
-    notes: [
-      "References may be conditional, optional or inside uncalled functions. Bundled DLL/TPM files alone do not establish use.",
-      "Dynamic names, aliases, generated code, custom loaders and unreadable/compiled scripts may hide additional plugins.",
-      "Support statuses describe krkrtools' default web profile. A runtime may be different.",
-    ],
+    notes: [],
   };
 }
 

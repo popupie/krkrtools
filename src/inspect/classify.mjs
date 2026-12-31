@@ -59,19 +59,12 @@ export async function classifyGame({ files, archives, executableFiles }) {
         : "Engine generation and build are not established by XP3 or KAG scripts alone.",
     );
   if (new Set(engines.map((item) => item.version).filter(Boolean)).size > 1)
-    notes.push(
-      "Multiple engine build versions were found. No single version was selected.",
-    );
+    notes.push("Multiple engine build versions were found.");
   if (
     new Set(declaredFrameworks.map((item) => item.version).filter(Boolean))
       .size > 1
   )
-    notes.push(
-      "Multiple framework versions were found. Archive precedence was not assumed.",
-    );
-  notes.push(
-    "Static identification does not establish browser/plugin compatibility. No executable or script was run.",
-  );
+    notes.push("Multiple framework versions were found.");
   return {
     engine,
     framework,
